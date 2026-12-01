@@ -9,6 +9,7 @@ import { getCurrentUserId, supabase } from '@/lib/supabase'
 import { recommendNextOutreachAction, scoreProspectOpportunity } from '@/lib/growthIntelligence'
 import { loadArlotechLogoDataUrl } from '@/lib/brandAssets'
 import { calculateReplyRate, type EmailMetricMessage } from '@/lib/emailMetrics'
+import { formatProposalAmount as formatGlobalProposalAmount, parseProposalAmount as parseGlobalProposalAmount } from '@/lib/proposalMetrics'
 import { toast } from 'sonner'
 
 type ProspectRow = { id: string; business_name: string; email: string | null; website: string | null; business_category: string | null; status: string; do_not_contact: boolean; created_at: string }
@@ -17,9 +18,7 @@ type MessageRow = EmailMetricMessage & { sent_at: string | null; received_at: st
 type ProposalRow = { id: string; prospect_id: string; title: string; amount: number | null; currency: string; status: string; follow_up_at: string | null; sent_at: string | null; created_at: string }
 
 function parseProposalAmount(value: string) {
-  const currency = /₦|NGN/i.test(value) ? 'NGN' : /£|GBP/i.test(value) ? 'GBP' : /€|EUR/i.test(value) ? 'EUR' : /\$|USD/i.test(value) ? 'USD' : 'NGN'
-  const numeric = Number(value.replace(/[^\d.,-]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, ''))
-  return { currency, amount: Number.isFinite(numeric) && numeric >= 0 ? numeric : null }
+  return parseGlobalProposalAmount(value)
 }
 
 function proposalFileName(value: string) {
@@ -27,11 +26,7 @@ function proposalFileName(value: string) {
 }
 
 function formatProposalAmount(amount: number, currency: string) {
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount)
-  } catch {
-    return `${currency.toUpperCase()} ${amount.toLocaleString()}`
-  }
+  return formatGlobalProposalAmount(amount, currency)
 }
 
 export function GrowthCenterPage() {
