@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/Button'
 import { getCurrentUserId, supabase } from '@/lib/supabase'
 import { classifyReplyIntent, recommendNextOutreachAction, scoreProspectOpportunity, type ReplyIntent } from '@/lib/growthIntelligence'
 import { loadArlotechLogoDataUrl } from '@/lib/brandAssets'
-import { calculateReplyRate, type EmailMetricMessage } from '@/lib/emailMetrics'
+import { calculateReplyRate, isReplyEligibleOutboundStatus, type EmailMetricMessage } from '@/lib/emailMetrics'
 import { currencyFractionDigits, formatProposalAmount as formatGlobalProposalAmount, isCurrencyCode, isMissingProposalPaymentsTableError } from '@/lib/proposalMetrics'
 import { toast } from 'sonner'
 
@@ -190,8 +190,8 @@ export function GrowthCenterPage() {
   const repliedProspectIds = new Set<string>()
   for (const message of data?.messages || []) {
     if (!message.prospect_id) continue
-    if (message.direction === 'outbound') outboundProspectIds.add(message.prospect_id)
-    if (message.direction === 'inbound' || message.status?.toLowerCase() === 'replied') repliedProspectIds.add(message.prospect_id)
+    if (message.direction === 'outbound' && isReplyEligibleOutboundStatus(message.status)) outboundProspectIds.add(message.prospect_id)
+    if (message.direction === 'inbound') repliedProspectIds.add(message.prospect_id)
     if (message.direction !== 'inbound' && message.direction !== 'outbound') continue
     const byDirection = messagesByProspect.get(message.prospect_id) || {}
     const existing = byDirection[message.direction]
@@ -334,7 +334,7 @@ export function GrowthCenterPage() {
     <Card className="p-5"><div className="mb-3 flex items-center gap-2"><HandCoins className="h-5 w-5 text-emerald-600"/><div><h2 className="font-semibold text-slate-800">Payments recorded</h2><p className="text-xs text-slate-500">Manual receipt entries linked to accepted proposals; amounts stay grouped by currency.</p></div></div>{data?.paymentTrackingAvailable ? <><div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">{recordedPaymentValues.length ? recordedPaymentValues.map(([currency,amount])=><p key={currency} className="font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-slate-500">No payments recorded yet.</p>}</div><p className="mt-3 text-[11px] text-slate-400">{data.payments.length} payment records | {paidProspectIds.size} clients with a recorded payment. These entries are not verified against a payment provider.</p></> : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Apply the pending Supabase migrations to enable payment tracking. No payment totals are available yet.</p>}</Card>
     <Card className="p-5"><div className="mb-4"><h2 className="font-semibold text-slate-800">Client acquisition pipeline</h2><p className="text-xs text-slate-500">Prospect counts by current CRM status; stages are not assumed to be unique conversion cohorts.</p></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">{pipelineStages.map(stage=><div key={stage.status} className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{stage.count}</p><p className="mt-1 text-xs text-slate-500">{stage.status}</p></div>)}</div></Card>
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      {[{ label: 'Prospects with outbound email', value: linkedProspects.length }, { label: 'Prospects with recorded reply', value: repliedProspects.length }, { label: 'Prospect reply conversion', value: `${linkedProspects.length ? Math.round(repliedProspects.length / linkedProspects.length * 100) : 0}%` }, { label: 'Buyer-intent replies', value: buyerIntentProspectIds.size }].map(item => <Card key={item.label} className="p-4"><p className="text-xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-xs text-slate-500">{item.label}</p><p className="mt-1 text-[11px] text-slate-400">Based on linked prospect message history.</p></Card>)}
+      {[{ label: 'Prospects emailed', value: linkedProspects.length }, { label: 'Prospects with recorded reply', value: repliedProspects.length }, { label: 'Prospect reply rate', value: `${linkedProspects.length ? Math.round(repliedProspects.length / linkedProspects.length * 100) : 0}%` }, { label: 'Buyer-intent replies', value: buyerIntentProspectIds.size }].map(item => <Card key={item.label} className="p-4"><p className="text-xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-xs text-slate-500">{item.label}</p><p className="mt-1 text-[11px] text-slate-400">All-time unique prospects; only sent, delayed, or delivered emails qualify.</p></Card>)}
     </div>
     <Card className="p-5">
       <div className="mb-4"><h2 className="font-semibold text-slate-800">Reply triage and follow-up</h2><p className="text-xs text-slate-500">Keyword signals surface pricing questions, meeting intent, positive interest and possible opt-outs. Read the message before acting; nothing is sent automatically.</p></div>

@@ -18,7 +18,7 @@ The dashboard now derives pipeline indicators from existing user-scoped records:
 
 The Standard dashboard adds a conversion snapshot with direct actions to review replies and clear follow-ups. BLACKSITE receives the same pipeline counts in its existing command-deck visual language.
 
-The reply-rate figure is calculated as inbound replies divided by successfully sent outbound email records. It is a **reply rate**, not a sales conversion rate. A true sales conversion rate requires reliable attribution between a prospect, an outreach touch, and a recorded won outcome; this update does not fabricate that attribution.
+The Analytics reply-rate figure matches unique reply-bearing conversations to unique outbound conversation identities. It uses thread IDs when available, then falls back to prospect IDs or normalized email addresses; only outbound messages with `sent`, `delivery_delayed`, or `delivered` status are eligible. It is a **reply rate**, not a sales conversion rate. A true sales conversion rate requires reliable attribution between a prospect, an outreach touch, and a recorded won outcome; this update does not fabricate that attribution.
 
 ## Conversion operating playbook
 
@@ -32,7 +32,8 @@ The reply-rate figure is calculated as inbound replies divided by successfully s
 
 ## Important measurement definitions
 
-- **Reply rate:** inbound replies / successfully sent outbound messages. Multiple replies from the same prospect can make this exceed a unique-prospect response rate; interpret it as a message-level indicator.
+- **Analytics reply rate:** unique reply-bearing conversation identities / unique eligible outbound conversation identities. Multiple separate conversations with the same prospect can make this exceed a unique-prospect response rate.
+- **Growth Center prospect reply rate:** unique prospects with a linked inbound reply / unique prospects with at least one outbound message in `sent`, `delivery_delayed`, or `delivered` status. This all-time metric excludes bounced, complained, and suppressed outbound messages.
 - **Interested / Meetings / Won:** current prospect records grouped by their exact status values. These are pipeline counts, not cohort conversion percentages.
 - **Follow-ups due:** active follow-up records whose scheduled action time is at or before the current time.
 

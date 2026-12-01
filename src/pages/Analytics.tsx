@@ -146,7 +146,7 @@ export function AnalyticsDashboard() {
           <span><span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-sm bg-blue-500" />Sent</span>
           <span><span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-sm bg-green-500" />Replies</span>
         </div>
-        <p className="mt-3 text-xs text-slate-400">Reply rate = received replies ÷ sent emails. Open and delivery rates are not shown because this app does not track opens or delivery events.</p>
+        <p className="mt-3 text-xs text-slate-400">Reply rate matches unique reply-bearing conversations to unique sent, delayed, or delivered conversations. Delivery confirms mail-server acceptance, not Inbox placement; open events are approximate and are not treated as buyer intent.</p>
       </Card>
     </div>
   )

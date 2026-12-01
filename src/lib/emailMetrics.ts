@@ -13,6 +13,10 @@ function normalizeEmail(value: string | null | undefined) {
 
 const REPLY_ELIGIBLE_OUTBOUND_STATUSES = new Set(['sent', 'delivery_delayed', 'delivered'])
 
+export function isReplyEligibleOutboundStatus(status?: string | null) {
+  return REPLY_ELIGIBLE_OUTBOUND_STATUSES.has(status?.toLowerCase() || '')
+}
+
 function messageIdentity(message: EmailMetricMessage, direction: 'outbound' | 'inbound') {
   if (message.thread_id) return `thread:${message.thread_id}`
   if (message.prospect_id) return `prospect:${message.prospect_id}`
@@ -25,7 +29,7 @@ export function calculateReplyRate(messages: EmailMetricMessage[]) {
   const inboundIdentities = new Set<string>()
 
   for (const message of messages) {
-    if (message.direction === 'outbound' && REPLY_ELIGIBLE_OUTBOUND_STATUSES.has(message.status?.toLowerCase() || '')) {
+    if (message.direction === 'outbound' && isReplyEligibleOutboundStatus(message.status)) {
       const identity = messageIdentity(message, 'outbound')
       if (identity) outboundIdentities.add(identity)
     }
