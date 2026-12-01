@@ -49,17 +49,34 @@ export function scoreProspectOpportunity(prospect: ProspectSignals, audit?: Audi
 }
 
 export type ConversationSignals = { status: string; do_not_contact?: boolean; latestInbound?: string | null; latestOutboundAt?: string | null; bounced?: boolean; complained?: boolean }
+
+export type ReplyIntent = 'opt_out' | 'negative' | 'pricing' | 'meeting' | 'positive' | 'unclear'
+
+/** Conservative keyword triage. It highlights replies for a person to review; it is not a sentiment model. */
+export function classifyReplyIntent(message: string | null | undefined): ReplyIntent {
+  const text = message?.trim().toLowerCase() || ''
+  if (!text) return 'unclear'
+  if (/\b(stop|unsubscribe|remove me|take me off|do not contact|don't contact|no more emails|opt[ -]?out)\b/i.test(text)) return 'opt_out'
+  if (/\b(not interested|no thanks|no thank you|not a fit|not looking|already have (a |an )?(provider|agency|website)|not right now)\b/i.test(text)) return 'negative'
+  if (/\b(price|pricing|cost|quote|how much|budget)\b/i.test(text)) return 'pricing'
+  if (/\b(call|meet|meeting|schedule|book a time|availability|calendar)\b/i.test(text)) return 'meeting'
+  if (/\b(interested|sounds good|tell me more|more information|more details|send (me )?(the )?(details|information|proposal)|share (the )?(details|proposal))\b/i.test(text)) return 'positive'
+  return 'unclear'
+}
+
 export function recommendNextOutreachAction(signals: ConversationSignals) {
   const status = signals.status.toLowerCase()
   if (signals.do_not_contact || ['do not contact', 'unsubscribed', 'opted out', 'not interested', 'won', 'lost'].includes(status)) return { action: 'Stop outreach', reason: 'Suppression or terminal CRM status', safeToDraft: false }
   if (signals.complained || signals.bounced) return { action: 'Pause and investigate', reason: signals.complained ? 'Complaint recorded' : 'Bounce recorded; verify address and provider event', safeToDraft: false }
   if (status === 'meeting booked') return { action: 'Prepare for the meeting', reason: 'Do not send another automated sales follow-up', safeToDraft: false }
   if (signals.latestInbound) {
-    const text = signals.latestInbound.toLowerCase()
-    if (/\b(stop|unsubscribe|remove me|do not contact)\b/.test(text)) return { action: 'Stop outreach', reason: 'Inbound message appears to request suppression; confirm and record opt-out', safeToDraft: false }
-    if (/\b(price|pricing|cost|quote|how much)\b/.test(text)) return { action: 'Prepare a pricing response', reason: 'Prospect asked about pricing', safeToDraft: true }
-    if (/\b(interested|sounds good|tell me more|more information|details)\b/.test(text)) return { action: 'Prepare a personal response', reason: 'Positive or information-seeking reply detected; review context', safeToDraft: true }
-    return { action: 'Review and reply personally', reason: 'A reply exists; do not send a generic follow-up', safeToDraft: true }
+    const intent = classifyReplyIntent(signals.latestInbound)
+    if (intent === 'opt_out') return { action: 'Stop outreach', reason: 'The message appears to ask for no further email; review it and record suppression', safeToDraft: false }
+    if (intent === 'negative') return { action: 'Stop follow-up', reason: 'The reply signals no current interest; review it and do not send another pitch', safeToDraft: false }
+    if (intent === 'pricing') return { action: 'Prepare a pricing response', reason: 'The prospect asked about price, cost, a quote, or budget', safeToDraft: true }
+    if (intent === 'meeting') return { action: 'Offer a conversation time', reason: 'The prospect mentioned a call, meeting, or scheduling', safeToDraft: true }
+    if (intent === 'positive') return { action: 'Prepare a personal response', reason: 'The reply signals interest or asks for more information', safeToDraft: true }
+    return { action: 'Review and reply personally', reason: 'A reply exists; read the message before choosing a next step', safeToDraft: true }
   }
   if (!signals.latestOutboundAt) return { action: 'Prepare first outreach', reason: 'No outbound message timestamp is recorded', safeToDraft: true }
   const ageDays = (Date.now() - new Date(signals.latestOutboundAt).getTime()) / 86400000

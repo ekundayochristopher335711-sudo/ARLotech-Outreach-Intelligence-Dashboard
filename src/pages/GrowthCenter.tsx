@@ -6,7 +6,7 @@ import jsPDF from 'jspdf'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { getCurrentUserId, supabase } from '@/lib/supabase'
-import { recommendNextOutreachAction, scoreProspectOpportunity } from '@/lib/growthIntelligence'
+import { classifyReplyIntent, recommendNextOutreachAction, scoreProspectOpportunity, type ReplyIntent } from '@/lib/growthIntelligence'
 import { loadArlotechLogoDataUrl } from '@/lib/brandAssets'
 import { calculateReplyRate, type EmailMetricMessage } from '@/lib/emailMetrics'
 import { currencyFractionDigits, formatProposalAmount as formatGlobalProposalAmount, isCurrencyCode, isMissingProposalPaymentsTableError } from '@/lib/proposalMetrics'
@@ -14,7 +14,7 @@ import { toast } from 'sonner'
 
 type ProspectRow = { id: string; business_name: string; email: string | null; website: string | null; business_category: string | null; status: string; do_not_contact: boolean; created_at: string }
 type AuditRow = { prospect_id: string | null; overall_score: number | null; performance_score: number | null; seo_score: number | null; accessibility_score: number | null; best_practices_score: number | null; created_at?: string | null }
-type MessageRow = EmailMetricMessage & { sent_at: string | null; received_at: string | null; body: string | null }
+type MessageRow = EmailMetricMessage & { id: string; sent_at: string | null; received_at: string | null; body: string | null }
 type ProposalRow = { id: string; prospect_id: string; title: string; amount: number | null; currency: string; status: string; follow_up_at: string | null; sent_at: string | null; created_at: string }
 type PaymentRow = { id: string; proposal_id: string; amount: number; received_at: string }
 
@@ -28,6 +28,30 @@ function formatProposalAmount(amount: number, currency: string) {
 
 function amountHasExcessPrecision(value: string, currency: string) {
   return (value.trim().split('.')[1]?.length ?? 0) > currencyFractionDigits(currency)
+}
+
+const replyIntentLabels: Record<ReplyIntent, string> = {
+  opt_out: 'Possible opt-out',
+  negative: 'No current interest',
+  pricing: 'Pricing question',
+  meeting: 'Meeting intent',
+  positive: 'Positive interest',
+  unclear: 'Needs review',
+}
+
+const replyIntentPriority: Record<ReplyIntent, number> = {
+  opt_out: 0,
+  pricing: 1,
+  meeting: 1,
+  positive: 2,
+  negative: 3,
+  unclear: 4,
+}
+
+function replyIntentClass(intent: ReplyIntent) {
+  if (intent === 'opt_out' || intent === 'negative') return 'bg-rose-50 text-rose-800'
+  if (intent === 'pricing' || intent === 'meeting' || intent === 'positive') return 'bg-emerald-50 text-emerald-800'
+  return 'bg-slate-100 text-slate-700'
 }
 
 export function GrowthCenterPage() {
@@ -51,7 +75,7 @@ export function GrowthCenterPage() {
       const [prospects, audits, messages, sequences, proposals, payments] = await Promise.all([
         supabase.from('prospects').select('id,business_name,email,website,business_category,status,do_not_contact,created_at').eq('user_id', userId),
         supabase.from('website_analyses').select('prospect_id,overall_score,performance_score,seo_score,accessibility_score,best_practices_score,created_at').eq('user_id', userId).eq('analysis_status', 'completed'),
-        supabase.from('email_messages').select('direction,status,thread_id,prospect_id,recipient_email,sender_email,sent_at,received_at,body').eq('user_id', userId),
+        supabase.from('email_messages').select('id,direction,status,thread_id,prospect_id,recipient_email,sender_email,sent_at,received_at,body').eq('user_id', userId),
         supabase.from('follow_up_sequences').select('id,prospect_id,status,next_action_at').eq('user_id', userId),
         supabase.from('prospect_proposals').select('id,prospect_id,title,amount,currency,status,follow_up_at,sent_at,created_at').eq('user_id', userId),
         supabase.from('proposal_payments').select('id,proposal_id,amount,received_at').eq('user_id', userId),
@@ -161,10 +185,48 @@ export function GrowthCenterPage() {
     paidProspectIds.add(proposal.prospect_id)
   }
   const recordedPaymentValues = [...receivedByCurrency.entries()].sort(([a], [b]) => a.localeCompare(b))
-  const linkedProspects = (data?.prospects || []).filter(p => (data?.messages || []).some(m => m.prospect_id === p.id && m.direction === 'outbound'))
-  const repliedProspects = linkedProspects.filter(p => (data?.messages || []).some(m => m.prospect_id === p.id && (m.direction === 'inbound' || m.status?.toLowerCase() === 'replied')))
-  const latestMessageFor = (id: string, direction: string) => (data?.messages || []).filter(m => m.prospect_id === id && m.direction === direction).sort((a,b) => new Date(b.received_at || b.sent_at || 0).getTime() - new Date(a.received_at || a.sent_at || 0).getTime())[0]
-  const followUpRecommendations = (data?.prospects || []).map(prospect => { const inbound = latestMessageFor(prospect.id, 'inbound'); const outbound = latestMessageFor(prospect.id, 'outbound'); return { prospect, ...recommendNextOutreachAction({ status: prospect.status, do_not_contact: prospect.do_not_contact, latestInbound: inbound?.body, latestOutboundAt: outbound?.sent_at, bounced: ['bounced', 'failed'].includes(outbound?.status?.toLowerCase() || ''), complained: outbound?.status?.toLowerCase() === 'complained' }) } }).filter(item => item.safeToDraft || item.action === 'Stop outreach' || item.action === 'Pause and investigate').slice(0, 8)
+  const messagesByProspect = new Map<string, Partial<Record<'inbound' | 'outbound', MessageRow>>>()
+  const outboundProspectIds = new Set<string>()
+  const repliedProspectIds = new Set<string>()
+  for (const message of data?.messages || []) {
+    if (!message.prospect_id) continue
+    if (message.direction === 'outbound') outboundProspectIds.add(message.prospect_id)
+    if (message.direction === 'inbound' || message.status?.toLowerCase() === 'replied') repliedProspectIds.add(message.prospect_id)
+    if (message.direction !== 'inbound' && message.direction !== 'outbound') continue
+    const byDirection = messagesByProspect.get(message.prospect_id) || {}
+    const existing = byDirection[message.direction]
+    const currentTime = Date.parse((message.direction === 'inbound' ? message.received_at : message.sent_at) || '') || 0
+    const existingTime = existing ? Date.parse((message.direction === 'inbound' ? existing.received_at : existing.sent_at) || '') || 0 : -1
+    if (!existing || currentTime >= existingTime) byDirection[message.direction] = message
+    messagesByProspect.set(message.prospect_id, byDirection)
+  }
+  const latestMessageFor = (id: string, direction: 'inbound' | 'outbound') => messagesByProspect.get(id)?.[direction]
+  const linkedProspects = (data?.prospects || []).filter(prospect => outboundProspectIds.has(prospect.id))
+  const repliedProspects = linkedProspects.filter(prospect => repliedProspectIds.has(prospect.id))
+  const conversationRecommendations = (data?.prospects || []).map(prospect => {
+    const inbound = latestMessageFor(prospect.id, 'inbound')
+    const outbound = latestMessageFor(prospect.id, 'outbound')
+    return {
+      prospect,
+      latestInboundMessageId: inbound?.id,
+      replyIntent: inbound ? classifyReplyIntent(inbound.body) : null,
+      ...recommendNextOutreachAction({
+        status: prospect.status,
+        do_not_contact: prospect.do_not_contact,
+        latestInbound: inbound?.body,
+        latestOutboundAt: outbound?.sent_at,
+        bounced: ['bounced', 'failed'].includes(outbound?.status?.toLowerCase() || ''),
+        complained: outbound?.status?.toLowerCase() === 'complained',
+      }),
+    }
+  })
+  const buyerIntentProspectIds = new Set(conversationRecommendations
+    .filter(item => item.replyIntent && ['pricing', 'meeting', 'positive'].includes(item.replyIntent) && outboundProspectIds.has(item.prospect.id))
+    .map(item => item.prospect.id))
+  const followUpRecommendations = conversationRecommendations
+    .filter(item => item.latestInboundMessageId || item.safeToDraft || item.action === 'Stop outreach' || item.action === 'Pause and investigate')
+    .toSorted((a, b) => (a.replyIntent ? replyIntentPriority[a.replyIntent] : 5) - (b.replyIntent ? replyIntentPriority[b.replyIntent] : 5))
+    .slice(0, 8)
   const prospectById = new Map((data?.prospects || []).map(prospect => [prospect.id, prospect]))
   const dueProposalActions = sentProposals
     .filter(proposal => proposal.follow_up_at && Date.parse(proposal.follow_up_at) <= (data?.asOf ?? 0))
@@ -174,8 +236,8 @@ export function GrowthCenterPage() {
     .filter(sequence => sequence.status === 'Active' && sequence.next_action_at && Date.parse(sequence.next_action_at) <= (data?.asOf ?? 0))
     .map(sequence => ({ key: `sequence-${sequence.id}`, prospect: sequence.prospect_id ? prospectById.get(sequence.prospect_id) : undefined, title: 'Complete scheduled follow-up', detail: 'A prospect follow-up is due', href: sequence.prospect_id ? `/prospects/${sequence.prospect_id}` : '/follow-ups' }))
   const replyActions = followUpRecommendations
-    .filter(item => item.safeToDraft && item.prospect.status.toLowerCase() === 'replied')
-    .map(item => ({ key: `reply-${item.prospect.id}`, prospect: item.prospect, title: item.action, detail: item.reason, href: `/prospects/${item.prospect.id}` }))
+    .filter(item => item.safeToDraft && item.latestInboundMessageId)
+    .map(item => ({ key: `reply-${item.prospect.id}`, prospect: item.prospect, title: item.action, detail: item.reason, href: `/replies?messageId=${encodeURIComponent(item.latestInboundMessageId!)}` }))
   const priorityActions = ranked
     .slice(0, 6)
     .map(({ prospect, score, recommendation }) => ({
@@ -271,10 +333,24 @@ export function GrowthCenterPage() {
     </div>
     <Card className="p-5"><div className="mb-3 flex items-center gap-2"><HandCoins className="h-5 w-5 text-emerald-600"/><div><h2 className="font-semibold text-slate-800">Payments recorded</h2><p className="text-xs text-slate-500">Manual receipt entries linked to accepted proposals; amounts stay grouped by currency.</p></div></div>{data?.paymentTrackingAvailable ? <><div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">{recordedPaymentValues.length ? recordedPaymentValues.map(([currency,amount])=><p key={currency} className="font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-slate-500">No payments recorded yet.</p>}</div><p className="mt-3 text-[11px] text-slate-400">{data.payments.length} payment records | {paidProspectIds.size} clients with a recorded payment. These entries are not verified against a payment provider.</p></> : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Apply the pending Supabase migrations to enable payment tracking. No payment totals are available yet.</p>}</Card>
     <Card className="p-5"><div className="mb-4"><h2 className="font-semibold text-slate-800">Client acquisition pipeline</h2><p className="text-xs text-slate-500">Prospect counts by current CRM status; stages are not assumed to be unique conversion cohorts.</p></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">{pipelineStages.map(stage=><div key={stage.status} className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{stage.count}</p><p className="mt-1 text-xs text-slate-500">{stage.status}</p></div>)}</div></Card>
-    <div className="grid gap-4 sm:grid-cols-3">
-      {[{ label: 'Prospects with outbound email', value: linkedProspects.length }, { label: 'Prospects with recorded reply', value: repliedProspects.length }, { label: 'Prospect reply conversion', value: `${linkedProspects.length ? Math.round(repliedProspects.length / linkedProspects.length * 100) : 0}%` }].map(item => <Card key={item.label} className="p-4"><p className="text-xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-xs text-slate-500">{item.label}</p><p className="mt-1 text-[11px] text-slate-400">Based only on messages linked to prospects.</p></Card>)}
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {[{ label: 'Prospects with outbound email', value: linkedProspects.length }, { label: 'Prospects with recorded reply', value: repliedProspects.length }, { label: 'Prospect reply conversion', value: `${linkedProspects.length ? Math.round(repliedProspects.length / linkedProspects.length * 100) : 0}%` }, { label: 'Buyer-intent replies', value: buyerIntentProspectIds.size }].map(item => <Card key={item.label} className="p-4"><p className="text-xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-xs text-slate-500">{item.label}</p><p className="mt-1 text-[11px] text-slate-400">Based on linked prospect message history.</p></Card>)}
     </div>
-    <Card className="p-5"><div className="mb-4"><h2 className="font-semibold text-slate-800">Follow-up intelligence</h2><p className="text-xs text-slate-500">Recommendations from linked message history and CRM status. Nothing is sent automatically.</p></div><div className="grid gap-3 md:grid-cols-2">{followUpRecommendations.map(({ prospect, action, reason, safeToDraft }) => <div key={prospect.id} className="rounded-lg border border-slate-100 p-3"><div className="flex items-center justify-between gap-2">{safeToDraft && prospect.email?.trim() ? <Link to={`/email-drafts?prospectId=${encodeURIComponent(prospect.id)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Prepare an email draft for ${prospect.business_name}`}>{prospect.business_name}</Link> : <p className="text-sm font-semibold text-slate-800">{prospect.business_name}</p>}<span className={`rounded-full px-2 py-1 text-[11px] ${safeToDraft ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>{action}</span></div><p className="mt-1 text-xs text-slate-500">{reason}</p>{safeToDraft && !prospect.email?.trim() && <p className="mt-2 text-xs text-amber-700">No email address is recorded, so this prospect is not available in Email Drafts.</p>}</div>)}{followUpRecommendations.length === 0 && <p className="text-sm text-slate-500">No follow-up recommendations from the available linked history.</p>}</div></Card>
+    <Card className="p-5">
+      <div className="mb-4"><h2 className="font-semibold text-slate-800">Reply triage and follow-up</h2><p className="text-xs text-slate-500">Keyword signals surface pricing questions, meeting intent, positive interest and possible opt-outs. Read the message before acting; nothing is sent automatically.</p></div>
+      <div className="grid gap-3 md:grid-cols-2">
+        {followUpRecommendations.map(item => <div key={item.prospect.id} className="rounded-lg border border-slate-100 p-3">
+          <div className="flex items-center justify-between gap-2">
+            {item.latestInboundMessageId ? <Link to={`/replies?messageId=${encodeURIComponent(item.latestInboundMessageId)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Open the latest reply from ${item.prospect.business_name}`}>{item.prospect.business_name}</Link> : item.safeToDraft && item.prospect.email?.trim() ? <Link to={`/email-drafts?prospectId=${encodeURIComponent(item.prospect.id)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Prepare an email draft for ${item.prospect.business_name}`}>{item.prospect.business_name}</Link> : <p className="text-sm font-semibold text-slate-800">{item.prospect.business_name}</p>}
+            <span className={`rounded-full px-2 py-1 text-[11px] ${item.replyIntent === 'opt_out' || item.replyIntent === 'negative' ? 'bg-rose-50 text-rose-800' : item.safeToDraft ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>{item.action}</span>
+          </div>
+          {item.replyIntent && <p className="mt-2"><span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-medium ${replyIntentClass(item.replyIntent)}`}>{replyIntentLabels[item.replyIntent]}</span></p>}
+          <p className="mt-1 text-xs text-slate-500">{item.reason}</p>
+          {item.safeToDraft && !item.prospect.email?.trim() && <p className="mt-2 text-xs text-amber-700">No email address is recorded, so this prospect is not available in Email Drafts.</p>}
+        </div>)}
+        {followUpRecommendations.length === 0 && <p className="text-sm text-slate-500">No follow-up recommendations from the available linked history.</p>}
+      </div>
+    </Card>
     <div className="grid gap-5 xl:grid-cols-2">
       <Card className="p-5"><div className="mb-4 flex items-center gap-2"><Gauge className="h-5 w-5 text-amber-500"/><div><h2 className="font-semibold text-slate-800">Smart prospect priority</h2><p className="text-xs text-slate-500">Rule-based ranking from your saved prospect and audit data.</p></div></div>
         <div className="space-y-3">{ranked.slice(0,8).map(({prospect,score,factors,recommendation})=><div key={prospect.id} className="rounded-lg border border-slate-100 p-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{prospect.business_name}</p><p className="mt-1 text-xs text-slate-500">{recommendation}</p><p className="mt-1 text-[11px] text-slate-400">{factors.join(' · ')}</p></div><span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${score>=75?'bg-green-100 text-green-700':score>=55?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-600'}`}>{score}/100</span></div></div>)}{ranked.length===0&&<p className="text-sm text-slate-500">Add prospects to see prioritized opportunities.</p>}</div>
