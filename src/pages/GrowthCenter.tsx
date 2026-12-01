@@ -228,15 +228,23 @@ export function GrowthCenterPage() {
     .toSorted((a, b) => (a.replyIntent ? replyIntentPriority[a.replyIntent] : 5) - (b.replyIntent ? replyIntentPriority[b.replyIntent] : 5))
     .slice(0, 8)
   const prospectById = new Map((data?.prospects || []).map(prospect => [prospect.id, prospect]))
+  const proposalFollowUpBlockedIds = new Set(conversationRecommendations
+    .filter(item => item.latestInboundMessageId || ['Stop outreach', 'Pause and investigate', 'Prepare for the meeting'].includes(item.action))
+    .map(item => item.prospect.id))
   const dueProposalActions = sentProposals
-    .filter(proposal => proposal.follow_up_at && Date.parse(proposal.follow_up_at) <= (data?.asOf ?? 0))
-    .map(proposal => ({ key: `proposal-${proposal.id}`, prospect: prospectById.get(proposal.prospect_id), title: 'Follow up on proposal', detail: proposal.title, href: `/prospects/${proposal.prospect_id}` }))
-    .filter(action => !!action.prospect)
+    .filter(proposal => proposal.follow_up_at && Date.parse(proposal.follow_up_at) <= (data?.asOf ?? 0)
+      && !proposalFollowUpBlockedIds.has(proposal.prospect_id))
+    .flatMap(proposal => {
+      const prospect = prospectById.get(proposal.prospect_id)
+      return prospect && !prospect.do_not_contact
+        ? [{ key: `proposal-${proposal.id}`, prospect, title: 'Follow up on proposal', detail: proposal.title, href: `/prospects/${proposal.prospect_id}` }]
+        : []
+    })
   const dueSequenceActions = (data?.sequences || [])
     .filter(sequence => sequence.status === 'Active' && sequence.next_action_at && Date.parse(sequence.next_action_at) <= (data?.asOf ?? 0))
     .map(sequence => ({ key: `sequence-${sequence.id}`, prospect: sequence.prospect_id ? prospectById.get(sequence.prospect_id) : undefined, title: 'Complete scheduled follow-up', detail: 'A prospect follow-up is due', href: sequence.prospect_id ? `/prospects/${sequence.prospect_id}` : '/follow-ups' }))
   const replyActions = followUpRecommendations
-    .filter(item => item.safeToDraft && item.latestInboundMessageId)
+    .filter(item => item.latestInboundMessageId)
     .map(item => ({ key: `reply-${item.prospect.id}`, prospect: item.prospect, title: item.action, detail: item.reason, href: `/replies?messageId=${encodeURIComponent(item.latestInboundMessageId!)}` }))
   const priorityActions = ranked
     .slice(0, 6)
@@ -248,7 +256,7 @@ export function GrowthCenterPage() {
       href: prospect.email?.trim() ? `/email-drafts?prospectId=${encodeURIComponent(prospect.id)}` : `/prospects/${prospect.id}`,
     }))
   const seenActionProspects = new Set<string>()
-  const dailyActions = [...dueProposalActions, ...replyActions, ...dueSequenceActions, ...priorityActions]
+  const dailyActions = [...replyActions, ...dueProposalActions, ...dueSequenceActions, ...priorityActions]
     .filter(action => {
       if (!action.prospect || seenActionProspects.has(action.prospect.id)) return false
       seenActionProspects.add(action.prospect.id)
