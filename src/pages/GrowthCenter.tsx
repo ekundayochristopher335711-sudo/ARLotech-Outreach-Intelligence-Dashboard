@@ -241,7 +241,8 @@ export function GrowthCenterPage() {
         : []
     })
   const dueSequenceActions = (data?.sequences || [])
-    .filter(sequence => sequence.status === 'Active' && sequence.next_action_at && Date.parse(sequence.next_action_at) <= (data?.asOf ?? 0))
+    .filter(sequence => sequence.status === 'Active' && sequence.next_action_at && Date.parse(sequence.next_action_at) <= (data?.asOf ?? 0)
+      && (!sequence.prospect_id || !proposalFollowUpBlockedIds.has(sequence.prospect_id)))
     .map(sequence => ({ key: `sequence-${sequence.id}`, prospect: sequence.prospect_id ? prospectById.get(sequence.prospect_id) : undefined, title: 'Complete scheduled follow-up', detail: 'A prospect follow-up is due', href: sequence.prospect_id ? `/prospects/${sequence.prospect_id}` : '/follow-ups' }))
   const replyActions = followUpRecommendations
     .filter(item => item.latestInboundMessageId)
