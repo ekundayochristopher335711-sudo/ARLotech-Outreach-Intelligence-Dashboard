@@ -13,7 +13,7 @@ Use this checklist before connecting the app to live prospect data or sending re
 
 ## 2. Apply database migrations
 
-The Phase 3 relationship workspace adds the `prospect_proposals` table. Apply the project's pending migrations to the intended Supabase project:
+The relationship workspace migrations create `prospect_proposals` and `proposal_payments`. Apply the project's pending migrations to the intended Supabase project before deploying the corresponding frontend:
 
 ```sh
 npx supabase login
@@ -23,6 +23,7 @@ npm run supabase:migrate
 
 - [ ] Confirm the migration completes without errors.
 - [ ] In Supabase, confirm `prospect_proposals` exists and Row Level Security is enabled.
+- [ ] Confirm `proposal_payments` exists with Row Level Security enabled and the signed-in user can only access payments for their own accepted proposals.
 - [ ] Do not manually create a second copy of the table if the migration has already run.
 - [ ] Confirm the signed-in user can create and read their own proposal records, and cannot access another user's records.
 
@@ -78,6 +79,8 @@ Use a test prospect and a website you are authorized to review. Do not begin wit
 - [ ] Save and edit a draft; verify it remains unsent until explicitly sent.
 - [ ] Create a follow-up task, change its status, add a relationship note, and confirm the events appear in the prospect timeline.
 - [ ] Create a proposal record and change its status; confirm the timeline updates.
+- [ ] Set an explicit currency code, accept a sample proposal, record a partial payment and verify the Growth Center total stays grouped in that currency.
+- [ ] Remove the sample payment record and confirm its amount is removed from the Growth Center total.
 - [ ] Save a proposal draft from Growth Center, export the PDF, and confirm the saved record remains a draft until an operator changes its status.
 - [ ] Verify that a `Do Not Contact` prospect and suppressed email address remain blocked from sending.
 - [ ] Send one test email to an address you control, then verify the sent record, reply handling, and unsubscribe flow.

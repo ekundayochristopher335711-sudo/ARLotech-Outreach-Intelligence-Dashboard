@@ -14,3 +14,34 @@ export function formatProposalAmount(amount: number, currency: string) {
     return `${currency.toUpperCase()} ${amount.toLocaleString()}`
   }
 }
+
+export function isCurrencyCode(value: string) {
+  const code = value.trim().toUpperCase()
+  if (!/^[A-Z]{3}$/.test(code)) return false
+  if (typeof Intl.supportedValuesOf === 'function') {
+    return Intl.supportedValuesOf('currency').includes(code)
+  }
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: code }).resolvedOptions().currency === code
+  } catch {
+    return false
+  }
+}
+
+export function currencyFractionDigits(currency: string) {
+  if (!isCurrencyCode(currency)) return 2
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency.trim().toUpperCase() }).resolvedOptions().maximumFractionDigits ?? 2
+  } catch {
+    return 2
+  }
+}
+
+export function isMissingProposalPaymentsTableError(error: unknown) {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { code?: string; message?: string }
+  const message = candidate.message?.toLowerCase() || ''
+  return candidate.code === 'PGRST205'
+    || candidate.code === '42P01'
+    || (message.includes('proposal_payments') && (message.includes('schema cache') || message.includes('does not exist')))
+}

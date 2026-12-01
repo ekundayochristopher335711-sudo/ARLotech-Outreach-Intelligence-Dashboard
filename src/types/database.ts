@@ -589,7 +589,7 @@ export type Database = {
         Insert: {
           amount?: number | null
           created_at?: string
-          currency?: string
+          currency: string
           document_url?: string | null
           follow_up_at?: string | null
           id?: string
@@ -625,6 +625,47 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "prospects"
             referencedColumns: ["id"]
+          },
+        ]
+      }
+      proposal_payments: {
+        Row: {
+          amount: number
+          created_at: string
+          id: string
+          note: string | null
+          proposal_id: string
+          received_at: string
+          reference: string | null
+          user_id: string
+        }
+        Insert: {
+          amount: number
+          created_at?: string
+          id?: string
+          note?: string | null
+          proposal_id: string
+          received_at?: string
+          reference?: string | null
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          id?: string
+          note?: string | null
+          proposal_id?: string
+          received_at?: string
+          reference?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "proposal_payments_proposal_owner_fkey"
+            columns: ["proposal_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "prospect_proposals"
+            referencedColumns: ["id", "user_id"]
           },
         ]
       }
