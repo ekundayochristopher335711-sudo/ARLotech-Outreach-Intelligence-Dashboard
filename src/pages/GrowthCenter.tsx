@@ -152,6 +152,12 @@ export function GrowthCenterPage() {
   const bounced = (data?.messages || []).filter(m => m.direction === 'outbound' && ['bounced', 'failed'].includes(m.status?.toLowerCase() || '')).length
   const complained = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'complained').length
   const suppressed = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'suppressed').length
+  const asOf = data?.asOf ?? 0
+  const awaitingDeliveryEvent = (data?.messages || []).filter(message => message.direction === 'outbound'
+    && message.status?.toLowerCase() === 'sent'
+    && message.sent_at
+    && Date.parse(message.sent_at) <= asOf - 24 * 60 * 60 * 1000
+    && Date.parse(message.sent_at) >= asOf - 30 * 24 * 60 * 60 * 1000).length
   const replyRate = calculateReplyRate(data?.messages || [])
   const won = (data?.prospects || []).filter(p => p.status === 'Won').length
   const pipelineStages = ['New', 'Ready for Outreach', 'Contacted', 'Replied', 'Interested', 'Meeting Booked', 'Won'].map(status => ({ status, count: (data?.prospects || []).filter(p => p.status === status).length }))
@@ -360,6 +366,7 @@ export function GrowthCenterPage() {
         {followUpRecommendations.length === 0 && <p className="text-sm text-slate-500">No follow-up recommendations from the available linked history.</p>}
       </div>
     </Card>
+    {awaitingDeliveryEvent > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950" role="status"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-semibold">Resend delivery status is not reaching this dashboard</p><p className="mt-1 max-w-3xl text-xs leading-5">{awaitingDeliveryEvent} messages have remained at “sent” for over 24 hours. Resend accepted those send requests, but this dashboard has no later delivery event recorded. Check that the resend-inbound webhook is enabled and subscribed to email.delivered, email.delivery_delayed, email.bounced, email.complained, and email.suppressed.</p></div><a href="https://resend.com/webhooks" target="_blank" rel="noreferrer" className="shrink-0 text-sm font-semibold underline">Review Resend webhooks</a></div></div>}
     <div className="grid gap-5 xl:grid-cols-2">
       <Card className="p-5"><div className="mb-4 flex items-center gap-2"><Gauge className="h-5 w-5 text-amber-500"/><div><h2 className="font-semibold text-slate-800">Smart prospect priority</h2><p className="text-xs text-slate-500">Rule-based ranking from your saved prospect and audit data.</p></div></div>
         <div className="space-y-3">{ranked.slice(0,8).map(({prospect,score,factors,recommendation})=><div key={prospect.id} className="rounded-lg border border-slate-100 p-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{prospect.business_name}</p><p className="mt-1 text-xs text-slate-500">{recommendation}</p><p className="mt-1 text-[11px] text-slate-400">{factors.join(' · ')}</p></div><span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${score>=75?'bg-green-100 text-green-700':score>=55?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-600'}`}>{score}/100</span></div></div>)}{ranked.length===0&&<p className="text-sm text-slate-500">Add prospects to see prioritized opportunities.</p>}</div>
