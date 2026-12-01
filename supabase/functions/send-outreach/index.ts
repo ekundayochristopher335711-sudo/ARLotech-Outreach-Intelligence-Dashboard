@@ -332,6 +332,49 @@ serve(async (req) => {
         results.push({ ...result, error: 'This address belongs to a prospect marked Do Not Contact.' })
         continue
       }
+
+      const latestInboundQuery = supabase
+        .from('email_messages')
+        .select('received_at, created_at')
+        .eq('user_id', userId)
+        .eq('direction', 'inbound')
+      const latestOutboundQuery = supabase
+        .from('email_messages')
+        .select('id, thread_id, sent_at, created_at')
+        .eq('user_id', userId)
+        .eq('direction', 'outbound')
+        .in('status', ['sent', 'delivery_delayed', 'delivered'])
+      const [latestInboundResult, latestOutboundResult] = await Promise.all([
+        (prospect
+          ? latestInboundQuery.eq('prospect_id', prospect.id)
+          : latestInboundQuery.eq('sender_email', recipient))
+          .order('received_at', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle(),
+        (prospect
+          ? latestOutboundQuery.eq('prospect_id', prospect.id)
+          : latestOutboundQuery.eq('recipient_email', recipient))
+          .order('sent_at', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle(),
+      ])
+      if (latestInboundResult.error || latestOutboundResult.error) {
+        console.error('Could not verify the latest email conversation.', latestInboundResult.error?.message, latestOutboundResult.error?.message)
+        results.push({ ...result, error: 'Could not verify recent reply status. Try again before sending.' })
+        continue
+      }
+      const latestInbound = latestInboundResult.data
+      const latestOutbound = latestOutboundResult.data
+      if (latestInbound) {
+        const inboundTime = Date.parse(latestInbound.received_at || latestInbound.created_at || '')
+        const outboundTime = Date.parse(latestOutbound?.sent_at || latestOutbound?.created_at || '')
+        if (!Number.isFinite(inboundTime) || !Number.isFinite(outboundTime) || inboundTime > outboundTime) {
+          results.push({ ...result, error: 'A prospect reply is waiting. Continue the conversation from Replies before sending another outreach email.' })
+          continue
+        }
+      }
       if (prospect) {
         const websiteAudits = analysesByProspect.get(prospect.id) ?? []
         const currentWebsiteAudit = prospect.website
@@ -362,21 +405,7 @@ serve(async (req) => {
 
       let threadId: string | null = null
       if (prospect) {
-        const { data: previousMessage, error: previousMessageError } = await supabase
-          .from('email_messages')
-          .select('id, thread_id')
-          .eq('user_id', userId)
-          .eq('prospect_id', prospect.id)
-          .eq('direction', 'outbound')
-          .in('status', ['sent', 'delivery_delayed', 'delivered'])
-          .order('sent_at', { ascending: true, nullsFirst: false })
-          .limit(1)
-          .maybeSingle()
-        if (previousMessageError) {
-          results.push({ ...result, error: `Could not load this prospect's email thread: ${previousMessageError.message}` })
-          continue
-        }
-        threadId = previousMessage?.thread_id ?? previousMessage?.id ?? null
+        threadId = latestOutbound?.thread_id ?? latestOutbound?.id ?? null
       }
 
       const unsubscribeToken = await createUnsubscribeToken(userId, recipient, unsubscribeSecret)

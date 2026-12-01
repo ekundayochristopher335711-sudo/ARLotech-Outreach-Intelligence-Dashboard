@@ -147,7 +147,30 @@ interface SentOutreachContext {
   recipient_email: string | null
   subject: string
   body: string
+  sent_at: string | null
   created_at: string | null
+}
+
+interface InboundReplyContext {
+  prospect_id: string | null
+  sender_email?: string | null
+  received_at: string | null
+  created_at: string | null
+}
+
+function latestTimestamp(current: string | null | undefined, candidate: string | null | undefined) {
+  if (!candidate) return current ?? null
+  const candidateTime = Date.parse(candidate)
+  if (!Number.isFinite(candidateTime)) return current ?? null
+  const currentTime = current ? Date.parse(current) : Number.NaN
+  return !Number.isFinite(currentTime) || candidateTime > currentTime ? candidate : current ?? null
+}
+
+function isUnansweredReply(inboundAt: string | null | undefined, outboundAt: string | null | undefined) {
+  if (!inboundAt) return true
+  const inboundTime = Date.parse(inboundAt)
+  const outboundTime = outboundAt ? Date.parse(outboundAt) : Number.NaN
+  return !Number.isFinite(inboundTime) || !Number.isFinite(outboundTime) || inboundTime > outboundTime
 }
 
 interface ManualSendResponse {
@@ -403,12 +426,62 @@ export function EmailDraftsPage() {
       const userId = await getCurrentUserId()
       const { data, error } = await supabase
         .from('email_messages')
-        .select('id, prospect_id, recipient_email, subject, body, created_at')
+        .select('id, prospect_id, recipient_email, subject, body, sent_at, created_at')
         .eq('user_id', userId)
         .eq('direction', 'outbound')
-        .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed'])
+        .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'replied'])
       if (error) throw error
       return data
+    },
+  })
+
+  const replyGuardProspectIds = Array.from(new Set([
+    ...selectedOutreachIds,
+    ...outreachPreviews.map((preview) => preview.prospect_id),
+    ...(drafts ?? []).flatMap((draft: EmailDraft) => draft.prospect_id ? [draft.prospect_id] : []),
+    ...(prospectId ? [prospectId] : []),
+  ])).sort()
+  const replyGuardEmails = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(manualRecipient.trim())
+    ? [manualRecipient.trim().toLowerCase()]
+    : []
+  const {
+    data: inboundReplyRows = [],
+    error: inboundReplyError,
+    isLoading: inboundReplyLoading,
+  } = useQuery<InboundReplyContext[]>({
+    queryKey: ['/email-messages', 'inbound-reply-guard', replyGuardProspectIds],
+    enabled: replyGuardProspectIds.length > 0,
+    queryFn: async () => {
+      if (!replyGuardProspectIds.length) return []
+      const userId = await getCurrentUserId()
+      const { data, error } = await supabase
+        .from('email_messages')
+        .select('prospect_id, received_at, created_at')
+        .eq('user_id', userId)
+        .eq('direction', 'inbound')
+        .in('prospect_id', replyGuardProspectIds)
+      if (error) throw error
+      return data as InboundReplyContext[]
+    },
+  })
+  const {
+    data: manualInboundReplyRows = [],
+    error: manualInboundReplyError,
+    isLoading: manualInboundReplyLoading,
+  } = useQuery<InboundReplyContext[]>({
+    queryKey: ['/email-messages', 'manual-inbound-reply-guard', replyGuardEmails],
+    enabled: replyGuardEmails.length > 0,
+    queryFn: async () => {
+      if (!replyGuardEmails.length) return []
+      const userId = await getCurrentUserId()
+      const { data, error } = await supabase
+        .from('email_messages')
+        .select('sender_email, received_at, created_at')
+        .eq('user_id', userId)
+        .eq('direction', 'inbound')
+        .in('sender_email', replyGuardEmails)
+      if (error) throw error
+      return data as InboundReplyContext[]
     },
   })
 
@@ -447,6 +520,48 @@ export function EmailDraftsPage() {
   const alreadyEmailedAddresses = new Set(
     sentRecipientRows.flatMap((row) => (row.recipient_email ? [row.recipient_email.toLowerCase()] : [])),
   )
+  const latestInboundAtByProspect = new Map<string, string | null>()
+  for (const message of inboundReplyRows) {
+    if (!message.prospect_id) continue
+    latestInboundAtByProspect.set(
+      message.prospect_id,
+      latestTimestamp(latestInboundAtByProspect.get(message.prospect_id), message.received_at || message.created_at),
+    )
+  }
+  const latestOutboundAtByProspect = new Map<string, string | null>()
+  for (const message of sentEmailRows) {
+    if (!message.prospect_id) continue
+    latestOutboundAtByProspect.set(
+      message.prospect_id,
+      latestTimestamp(latestOutboundAtByProspect.get(message.prospect_id), message.sent_at || message.created_at),
+    )
+  }
+  const unansweredReplyProspectIds = new Set<string>()
+  for (const [id, inboundAt] of latestInboundAtByProspect) {
+    if (isUnansweredReply(inboundAt, latestOutboundAtByProspect.get(id))) unansweredReplyProspectIds.add(id)
+  }
+  const latestInboundAtByEmail = new Map<string, string | null>()
+  for (const message of manualInboundReplyRows) {
+    const email = message.sender_email?.trim().toLowerCase()
+    if (!email) continue
+    latestInboundAtByEmail.set(
+      email,
+      latestTimestamp(latestInboundAtByEmail.get(email), message.received_at || message.created_at),
+    )
+  }
+  const latestOutboundAtByEmail = new Map<string, string | null>()
+  for (const message of sentEmailRows) {
+    const email = message.recipient_email?.trim().toLowerCase()
+    if (!email) continue
+    latestOutboundAtByEmail.set(
+      email,
+      latestTimestamp(latestOutboundAtByEmail.get(email), message.sent_at || message.created_at),
+    )
+  }
+  const unansweredReplyEmails = new Set<string>()
+  for (const [email, inboundAt] of latestInboundAtByEmail) {
+    if (isUnansweredReply(inboundAt, latestOutboundAtByEmail.get(email))) unansweredReplyEmails.add(email)
+  }
   const manualRecipientDoNotContact = outreachProspectRows.some(
     (prospect) =>
       prospect.do_not_contact &&
@@ -468,6 +583,9 @@ export function EmailDraftsPage() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) return 'Invalid email address'
     if (prospect.do_not_contact) return 'Do not contact'
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'On suppression list'
+    if (inboundReplyLoading) return 'Checking for an unanswered reply'
+    if (inboundReplyError) return 'Could not verify recent reply status'
+    if (unansweredReplyProspectIds.has(prospect.id)) return 'A reply is waiting. Continue in Replies before sending another outreach email.'
     if (
       prospect.website &&
       !hasMatchingWebsiteAnalysis(prospect, analysisByProspect.get(prospect.id))
@@ -497,10 +615,10 @@ export function EmailDraftsPage() {
     if (!draft.subject.trim() || draft.subject.length > 200 || !draft.body.trim() || draft.body.length > 12_000) {
       return 'Add a subject and message within the sending limits.'
     }
-    if (outreachProspectsLoading || outreachAnalysesLoading || suppressionLoading || sentHistoryLoading) {
+    if (outreachProspectsLoading || outreachAnalysesLoading || suppressionLoading || sentHistoryLoading || inboundReplyLoading) {
       return 'Loading recipient and sending eligibility.'
     }
-    if (outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError) {
+    if (outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError || inboundReplyError) {
       return 'Sending eligibility could not be verified.'
     }
     const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
@@ -510,6 +628,7 @@ export function EmailDraftsPage() {
     }
     if (prospect.do_not_contact) return 'This prospect is marked Do Not Contact.'
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'This address is on the suppression list.'
+    if (unansweredReplyProspectIds.has(prospect.id)) return 'A reply is waiting. Continue in Replies before sending another outreach email.'
     if (prospect.website) {
       const eligibilityReason = getOutreachBlockReason(prospect)
       if (eligibilityReason) return eligibilityReason
@@ -531,7 +650,8 @@ export function EmailDraftsPage() {
     !outreachProspectsLoading &&
     !outreachAnalysesLoading &&
     !suppressionLoading &&
-    !sentHistoryLoading
+    !sentHistoryLoading &&
+    !inboundReplyLoading
     ? requestedProspect
       ? getDraftBlockReason(requestedProspect)
     : 'Prospect is not available or has no website link'
@@ -1076,6 +1196,11 @@ export function EmailDraftsPage() {
       if (!emailAddress || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress)) {
         throw new Error('Enter a valid recipient email address.')
       }
+      if (manualInboundReplyLoading) throw new Error('Wait for recent reply status to finish loading before sending.')
+      if (manualInboundReplyError) throw new Error('Could not verify whether this recipient has replied. Try again before sending.')
+      if (unansweredReplyEmails.has(emailAddress)) {
+        throw new Error('This recipient has a reply waiting. Continue the conversation from Replies before sending another outreach email.')
+      }
       if (!manualSubject.trim() || !manualBody.trim()) {
         throw new Error('Enter both a subject and an email message.')
       }
@@ -1538,9 +1663,9 @@ export function EmailDraftsPage() {
             Enter any recipient and write your own message. It is sent through the same authenticated Resend function and recorded in your email history.
           </p>
         </div>
-        {(suppressionError || sentHistoryError) && (
+        {(suppressionError || sentHistoryError || manualInboundReplyError) && (
           <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
-            Manual sending is disabled until suppression and send history can be checked.
+            Manual sending is disabled until suppression, send history, and recent replies can be checked.
           </p>
         )}
         <label className="block space-y-1">
@@ -1564,6 +1689,11 @@ export function EmailDraftsPage() {
         )}
         {manualRecipient.trim() && manualRecipientDoNotContact && (
           <p className="text-sm text-red-700">This address belongs to a prospect marked Do Not Contact.</p>
+        )}
+        {manualRecipient.trim() && unansweredReplyEmails.has(manualRecipient.trim().toLowerCase()) && (
+          <p className="text-sm text-amber-800" role="status">
+            This recipient has a reply waiting. Continue from Replies to keep the conversation in its existing thread.
+          </p>
         )}
         <label className="block space-y-1">
           <span className="text-sm font-medium text-slate-700">Subject</span>
@@ -1625,6 +1755,9 @@ export function EmailDraftsPage() {
               !manualComplianceConfirmed ||
               !!suppressionError ||
               !!sentHistoryError ||
+              manualInboundReplyLoading ||
+              !!manualInboundReplyError ||
+              unansweredReplyEmails.has(manualRecipient.trim().toLowerCase()) ||
               suppressedEmails.has(manualRecipient.trim().toLowerCase()) ||
               manualRecipientDoNotContact
             }
@@ -1819,10 +1952,10 @@ export function EmailDraftsPage() {
           </div>
         </details>
 
-        {(outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError) && (
+        {(outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError || inboundReplyError) && (
           <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
             Could not load outreach eligibility data. Sending is disabled until those records can be checked.
-            {[outreachProspectsError, outreachAnalysesError, suppressionError, sentHistoryError]
+            {[outreachProspectsError, outreachAnalysesError, suppressionError, sentHistoryError, inboundReplyError]
               .filter((queryError): queryError is Error => queryError instanceof Error)
               .map((queryError) => queryError.message)
               .join(' ')}
@@ -1911,6 +2044,7 @@ export function EmailDraftsPage() {
               aiGenerating ||
               validSelectedOutreachIds.length === 0 ||
               outreachProspectsLoading ||
+              inboundReplyLoading ||
               !!outreachProspectsError
             }
           >
@@ -2250,7 +2384,9 @@ export function EmailDraftsPage() {
                   !!outreachProspectsError ||
                   !!outreachAnalysesError ||
                   !!suppressionError ||
-                  !!sentHistoryError
+                  !!sentHistoryError ||
+                  inboundReplyLoading ||
+                  !!inboundReplyError
                 }
               >
                 {sendOutreachMutation.isPending ? (
