@@ -1776,7 +1776,10 @@ export function EmailDraftsPage() {
         </div>
         {followUpStage === 'none' && (
           <p className="text-xs text-slate-500">
-            For a clean inbox-placement comparison, turn off Resend open and click tracking for the sending domain. Those settings apply across the domain, and are not controlled by this app.
+            For a clean inbox-placement comparison, turn off open and click tracking for the sending domain in{' '}
+            <a href="https://resend.com/domains" target="_blank" rel="noreferrer" className="font-medium text-arlotech underline">
+              Resend Domains
+            </a>. Those settings apply across the domain and are not controlled by this app.
           </p>
         )}
         <label className="block space-y-1">
