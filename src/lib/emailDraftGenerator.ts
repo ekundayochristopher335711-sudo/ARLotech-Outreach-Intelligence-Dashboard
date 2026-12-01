@@ -120,9 +120,8 @@ function emailObservationImpact(finding: DraftFinding) {
 }
 
 function firstName(value: string | null | undefined, businessName = '') {
-  const fallbackName = businessName.trim()
-  return value?.trim().split(/\s+/)[0] ||
-    (fallbackName && fallbackName !== 'your business' ? `${fallbackName} team` : 'there')
+  void businessName
+  return value?.trim().split(/\s+/)[0] || ''
 }
 
 function wordCount(value: string) {
@@ -151,6 +150,8 @@ function candidateObservations(analysis?: DraftAnalysis | null, industry?: strin
   const opportunities = Array.isArray(analysis.analysis_details?.optimization_opportunities)
     ? analysis.analysis_details.optimization_opportunities.filter((finding: any) =>
         finding?.classification === 'optimization_opportunity' &&
+        finding?.assessment_rating?.toLowerCase() !== 'good' &&
+        rateLighthouseFinding(finding) !== 'Good' &&
         typeof finding.title === 'string' &&
         typeof finding.evidence === 'string',
       )
@@ -172,12 +173,7 @@ function signoff(tone: OutreachTone, signature: OutreachSignature) {
       : 'Kind regards,'
   const details = [
     signature.senderName.trim(),
-    signature.jobTitle.trim(),
     signature.businessName.trim() || 'Arlotech Digital Solutions',
-    signature.website.trim(),
-    signature.email.trim(),
-    signature.socialLinks.trim(),
-    signature.location.trim(),
   ].filter(Boolean)
   return [closing, ...details].join('\n')
 }
@@ -232,7 +228,7 @@ export function generateProfessionalEmailDraft(input: {
     throw new Error('Add a website link to this prospect before generating an email draft.')
   }
   const name = prospect.business_name.trim() || 'your business'
-  const greetingName = firstName(prospect.contact_name, prospect.business_name)
+  const greetingName = firstName(prospect.contact_name, prospect.business_name) || 'there'
   const signature: OutreachSignature = {
     ...DEFAULT_OUTREACH_SIGNATURE,
     ...input.signature,
@@ -242,7 +238,8 @@ export function generateProfessionalEmailDraft(input: {
   const industryContext = industryContexts.find(([pattern]) => pattern.test(industry))?.[1]
   const offering = prospectOffering(industry)
 
-  const lines = [`Hi ${greetingName},`, '']
+  const salutation = greetingName === 'there' ? 'Hello,' : `Hello ${greetingName},`
+  const lines = [salutation, '']
   const topic = observations[0]?.title || 'website experience'
   const senderContext = input.senderContext?.trim()
   const contextualReply = strategy === 'interested_response' || strategy === 'pricing_response' || strategy === 'meeting_request'
@@ -279,20 +276,52 @@ export function generateProfessionalEmailDraft(input: {
     lines.push(`We came across ${name}${industry ? ` while looking at ${industry.toLowerCase()} businesses` : ''} and wanted to introduce Arlotech Digital Solutions.`)
   }
 
-  const strategyObservation = strategy === 'cold_outreach'
-    ? undefined
-    : observations.find((item) =>
-        strategy === 'technical_improvement' || strategy === 'seo_performance'
-          ? /appear|load|respond|search|read|text|image/i.test(item.title)
-          : strategy === 'business_growth'
-            ? /contact|form|navigation|heading|service|booking|link|button/i.test(item.title)
-            : true,
-      ) || observations[0]
+  const strategyObservation = observations.find((item) =>
+    strategy === 'technical_improvement' || strategy === 'seo_performance'
+      ? /appear|load|respond|search|read|text|image/i.test(item.title)
+      : strategy === 'business_growth'
+        ? /contact|form|navigation|heading|service|booking|link|button/i.test(item.title)
+        : true,
+  ) || observations[0]
   const selectedObservations = strategyObservation
     ? [strategyObservation, ...(length === 'detailed' ? observations.filter((item) => item !== strategyObservation).slice(0, 1) : [])]
     : []
   const inlineReportSummary =
     includeReport && !!analysis && !!prospect.website && followUpStage === 'none' && selectedObservations.length > 0
+
+  if (followUpStage === 'none' && analysis && selectedObservations.length > 0 && !includeReport) {
+    const finding = selectedObservations[0]
+    const body = removeDraftHyphens([
+      salutation,
+      '',
+      `We noticed on ${name}'s website that ${finding.title.charAt(0).toLowerCase()}${finding.title.slice(1)}. ${finding.why}`,
+      'We design and improve websites to help visitors understand services and get in touch more easily.',
+      'Could you share what you would like your website to help visitors do?',
+      '',
+      signoff(tone, signature),
+    ].join('\n'))
+    const formattedSuggestions = [
+      `A quick note about ${name}'s website`,
+      `A website thought for ${name}`,
+      `One idea for ${name}'s website`,
+    ].map(removeDraftHyphens)
+    return {
+      subjectSuggestions: formattedSuggestions,
+      body,
+      personalization: [
+        `Business: ${name}`,
+        ...(prospect.website ? [`Website: ${prospect.website}`] : []),
+        ...(industry ? [`Industry: ${industry}`] : []),
+      ],
+      observationsUsed: [`${finding.title}: ${finding.why}${finding.estimated ? ' (possible opportunity)' : ''}`],
+      qualityChecks: [
+        'One verified website observation is described in plain language.',
+        'No PDF, logo, or report attachment is included.',
+      ],
+      includesReportReference: false,
+      wordCount: wordCount(body),
+    }
+  }
 
   if (selectedObservations.length) {
     if (inlineReportSummary) {
@@ -551,7 +580,7 @@ export function generateFollowUpDraft(
     ? 'The website review PDF is attached again with the findings and practical recommendations.'
     : ''
   const body = removeDraftHyphens([
-    `Hi ${firstName(prospect.contact_name, name)},`,
+    `${firstName(prospect.contact_name, name) ? `Hello ${firstName(prospect.contact_name, name)},` : 'Hello,'}`,
     '',
     followUpText,
     servicesLine,

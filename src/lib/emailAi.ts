@@ -53,6 +53,7 @@ export async function generateAiOutreachDraft(input: {
   }
   followUpStage?: FollowUpStage
   includeReport?: boolean
+  useAuditEvidence?: boolean
 }) {
   const { data, error } = await supabase.functions.invoke<unknown>('generate-outreach-draft', {
     body: {
@@ -91,7 +92,7 @@ export async function generateAiOutreachDraft(input: {
     personalization: [],
     observationsUsed,
     qualityChecks: [
-      input.includeReport
+      input.useAuditEvidence
         ? 'AI draft uses saved prospect and website context plus matching website-review observations where relevant.'
         : 'AI draft uses saved prospect and website context; no matching website-review findings were available.',
       input.includeReport ? 'A matching website review PDF is referenced for attachment.' : 'No report attachment is referenced.',
@@ -120,6 +121,7 @@ export async function rewriteAiOutreachDraft(input: {
   customInstruction?: string
   conversation?: Array<{ role: 'user' | 'assistant'; content: string }>
   includeReport?: boolean
+  useAuditEvidence?: boolean
 }) {
   if (!input.body.trim() || input.body.length > 12_000) {
     throw new Error('The current email body is empty or exceeds the supported length.')

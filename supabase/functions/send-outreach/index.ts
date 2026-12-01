@@ -15,6 +15,7 @@ const MAX_DAILY_SENDS = 50
 const MAX_ATTACHMENT_BASE64_LENGTH = 700_000
 const MAX_BATCH_ATTACHMENT_LENGTH = 4_500_000
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const REPORT_ATTACHMENT_CLAIM = /your website review is attached|please see the attached|attached\s+pdf|(?:attached|attaching)\b.{0,50}\b(?:pdf|website review|website report)\b|\b(?:pdf|website review|website report)\b.{0,50}\b(?:attached|attaching)\b/i
 
 interface OutreachAttachment {
   filename: string
@@ -97,6 +98,10 @@ serve(async (req) => {
     const userId = userData.user.id
 
     const body = await req.json()
+    if (body?.minimalFormat !== undefined && typeof body.minimalFormat !== 'boolean') {
+      return jsonResponse({ error: 'The email format setting is invalid.' }, 400)
+    }
+    const minimalFormat = body?.minimalFormat === true
     const senderName = typeof body?.senderName === 'string' ? body.senderName.trim() : ''
     if (
       body?.senderName != null &&
@@ -118,6 +123,9 @@ serve(async (req) => {
         : null
     if (body?.inlineLogo != null && !inlineLogo) {
       return jsonResponse({ error: 'The Arlotech logo attachment is invalid.' }, 400)
+    }
+    if (minimalFormat && inlineLogo) {
+      return jsonResponse({ error: 'Plain-text emails cannot include the Arlotech logo.' }, 400)
     }
     const manualMode = body?.manualEmail !== undefined
     const batchId = body?.batchId
@@ -179,6 +187,12 @@ serve(async (req) => {
       }
       if (email.manual && email.attachment !== undefined) {
         return jsonResponse({ error: 'Manual emails cannot include website report attachments.' }, 400)
+      }
+      if (minimalFormat && email.attachment !== undefined) {
+        return jsonResponse({ error: 'Plain-text first-contact emails cannot include a website report PDF.' }, 400)
+      }
+      if (!email.attachment && REPORT_ATTACHMENT_CLAIM.test(email.body)) {
+        return jsonResponse({ error: 'Remove the website report attachment claim or include the matching PDF.' }, 400)
       }
       if (email.attachment !== undefined) {
         if (
@@ -340,13 +354,8 @@ serve(async (req) => {
           })
           continue
         }
-        if ((!!prospect.website) !== (!!email.attachment)) {
-          results.push({
-            ...result,
-            error: prospect.website
-              ? 'A website audit PDF is required for this prospect.'
-              : 'A website report cannot be attached to a no-website introduction.',
-          })
+        if (email.attachment && !prospect.website) {
+          results.push({ ...result, error: 'A website report cannot be attached to a no-website introduction.' })
           continue
         }
       }
@@ -394,7 +403,9 @@ serve(async (req) => {
             'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
           },
           text: sentBody,
-          html: outreachEmailHtml(email.body, postalAddress, unsubscribeLink, !!inlineLogo, senderName),
+          ...(!minimalFormat
+            ? { html: outreachEmailHtml(email.body, postalAddress, unsubscribeLink, !!inlineLogo, senderName) }
+            : {}),
           ...((inlineLogo || email.attachment)
             ? {
                 attachments: [

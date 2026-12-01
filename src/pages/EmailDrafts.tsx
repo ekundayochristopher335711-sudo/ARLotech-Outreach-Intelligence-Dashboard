@@ -49,6 +49,7 @@ const MAX_AI_GENERATION_BATCH_SIZE = 10
 const MAX_ATTACHMENT_BASE64_LENGTH = 700_000
 const MAX_BATCH_ATTACHMENT_LENGTH = 4_500_000
 const SIGNATURE_STORAGE_KEY = 'arlotech-email-signature'
+const REPORT_ATTACHMENT_CLAIM = /your website review is attached|please see the attached|attached\s+pdf|(?:attached|attaching)\b.{0,50}\b(?:pdf|website review|website report)\b|\b(?:pdf|website review|website report)\b.{0,50}\b(?:attached|attaching)\b/i
 
 const strategyLabels: Record<OutreachStrategy, string> = {
   general_review: 'General website review',
@@ -129,12 +130,12 @@ interface AiDraftChatMessage {
 
 interface GeneratedOutreachPreview extends OutreachPreview {
   generatedDraft: GeneratedEmailDraft
+  minimalFormat: boolean
   aiApproach?: AiEmailApproach
   aiConfidence?: 'high' | 'medium' | 'low'
   aiRecommendedCallToAction?: string
   aiSenderName?: string
   aiSenderBusiness?: string
-  aiSenderEmail?: string
   aiWebsiteContext?: AiEmailContextReference[]
   aiChatMessages?: AiDraftChatMessage[]
   savedDraftId?: string
@@ -282,6 +283,7 @@ export function EmailDraftsPage() {
   const [generatorLength, setGeneratorLength] = useState<OutreachLength>('short')
   const [senderContext, setSenderContext] = useState('')
   const [followUpStage, setFollowUpStage] = useState<FollowUpStage>('none')
+  const [attachWebsiteReview, setAttachWebsiteReview] = useState(false)
   const [signature, setSignature] = useState<OutreachSignature>(readSignature)
 
   const { data: drafts, isLoading, error } = useQuery({
@@ -415,7 +417,9 @@ export function EmailDraftsPage() {
     businessName: signature.businessName === 'Arlotech Digital Solutions'
       ? emailProfile?.company_name || signature.businessName
       : signature.businessName.trim() || emailProfile?.company_name || signature.businessName,
-    senderName: signature.senderName.trim() || emailProfile?.full_name || DEFAULT_OUTREACH_SIGNATURE.senderName,
+    senderName: ['ARLOTECH', 'ARLOTECH DIGITAL SOLUTIONS'].includes(signature.senderName.trim().toUpperCase())
+      ? emailProfile?.full_name?.trim() || DEFAULT_OUTREACH_SIGNATURE.senderName
+      : signature.senderName.trim() || emailProfile?.full_name?.trim() || DEFAULT_OUTREACH_SIGNATURE.senderName,
     email: signature.email.trim() || emailProfile?.email || DEFAULT_OUTREACH_SIGNATURE.email,
   }
 
@@ -573,25 +577,35 @@ export function EmailDraftsPage() {
         try {
         const savedAnalysis = analysisByProspect.get(prospect.id)
         const analysis = hasMatchingWebsiteAnalysis(prospect, savedAnalysis) ? savedAnalysis : undefined
+        const shouldAttachReport = !!analysis && (followUpStage !== 'none' || attachWebsiteReview)
         const preview: OutreachPreview = generatorMode === 'ai'
           ? {
             prospect_id: prospect.id,
             analysis_id: analysis?.id ?? null,
             subject: '',
             body: '',
-            has_website_report: !!analysis,
+            has_website_report: shouldAttachReport,
             suitability: analysis ? getOutreachSuitability(analysis) : 'Incomplete Audit',
             internal_note: analysis
-              ? 'AI draft for review. A matching website review PDF will be attached.'
+              ? shouldAttachReport
+                ? 'AI draft for review. It will use saved website evidence and attach the matching review PDF.'
+                : 'AI draft for review. It will use one saved website finding without attaching the review PDF.'
               : 'No matching saved audit was available; verify all website-specific claims before use.',
           }
-          : createOutreachPreview(prospect, analysis)
+          : {
+            ...createOutreachPreview(prospect, analysis),
+            has_website_report: shouldAttachReport,
+            internal_note: analysis
+              ? shouldAttachReport
+                ? 'One verified website finding is used. The matching website review PDF will be attached.'
+                : 'One verified website finding is used. No PDF will be attached.'
+              : 'No matching saved audit was available; verify all website-specific claims before use.',
+          }
         let generatedDraft: GeneratedEmailDraft
         let aiConfidence: GeneratedOutreachPreview['aiConfidence']
         let aiRecommendedCallToAction: string | undefined
         let aiSenderName: string | undefined
         let aiSenderBusiness: string | undefined
-        let aiSenderEmail: string | undefined
         let generatedAnalysisId = preview.analysis_id
         if (generatorMode === 'ai') {
           const previousEmail = sentEmailRows.find((message) => message.prospect_id === prospect.id)
@@ -611,6 +625,7 @@ export function EmailDraftsPage() {
             },
             followUpStage,
             includeReport: preview.has_website_report,
+            useAuditEvidence: !!analysis,
           })
           if (result.prospect.website !== prospect.website) {
             throw new Error('the AI response did not match the saved website URL.')
@@ -626,7 +641,6 @@ export function EmailDraftsPage() {
           aiRecommendedCallToAction = result.recommendedCallToAction
           aiSenderName = result.sender.name
           aiSenderBusiness = result.sender.business
-          aiSenderEmail = result.sender.email
           generatedAnalysisId = result.analysisId
           validateAiPreview(generatedDraft, prospect, preview.has_website_report)
         } else if (followUpStage !== 'none') {
@@ -640,7 +654,7 @@ export function EmailDraftsPage() {
             strategy: generatorStrategy,
             tone: generatorTone,
             length: generatorLength,
-            includeReport: !!prospect.website && !!analysis,
+            includeReport: preview.has_website_report,
             signature: effectiveSignature,
             senderContext,
           })
@@ -661,12 +675,13 @@ export function EmailDraftsPage() {
         return {
           preview: {
             ...preview,
+            minimalFormat: followUpStage === 'none' && !shouldAttachReport,
             analysis_id: generatedAnalysisId,
             subject: generatedSubject,
             body: generatedDraft.body,
             generatedDraft,
             ...(generatorMode === 'ai'
-              ? { aiApproach, aiConfidence, aiRecommendedCallToAction, aiSenderName, aiSenderBusiness, aiSenderEmail }
+              ? { aiApproach, aiConfidence, aiRecommendedCallToAction, aiSenderName, aiSenderBusiness }
               : {}),
           },
           error: null,
@@ -728,6 +743,7 @@ export function EmailDraftsPage() {
         body: preview.body,
         selectedText,
         includeReport: preview.has_website_report,
+        useAuditEvidence: !!preview.analysis_id,
       })
       const nextBody = action === 'rewrite_selection' && selection
         ? `${preview.body.slice(0, selection.start)}${result.body}${preview.body.slice(selection.end)}`
@@ -774,6 +790,7 @@ export function EmailDraftsPage() {
         customInstruction: instruction,
         conversation: preview.aiChatMessages,
         includeReport: preview.has_website_report,
+        useAuditEvidence: !!preview.analysis_id,
       })
       const prospect = outreachProspectRows.find((item) => item.id === preview.prospect_id)
       if (!prospect) throw new Error('This prospect is no longer available.')
@@ -828,6 +845,7 @@ export function EmailDraftsPage() {
         },
         followUpStage,
         includeReport: preview.has_website_report,
+        useAuditEvidence: !!preview.analysis_id,
       })
       const prospect = outreachProspectRows.find((item) => item.id === preview.prospect_id)
       if (!prospect) throw new Error('This prospect is no longer available.')
@@ -849,7 +867,6 @@ export function EmailDraftsPage() {
           aiWebsiteContext: result.websiteContextUsed,
           aiSenderName: result.sender.name,
           aiSenderBusiness: result.sender.business,
-          aiSenderEmail: result.sender.email,
           savedDraftId: undefined,
         }
         : item))
@@ -909,7 +926,7 @@ export function EmailDraftsPage() {
           .slice(0, 60)
           .toLowerCase() || 'prospect'
         let attachmentContent: string | null = null
-        if (prospect.website) {
+        if (preview.has_website_report && prospect.website) {
           if (!analysis) throw new Error(`${prospect.business_name}: the matching website review is unavailable.`)
           attachmentContent = await createAuditPdfAttachment(analysis, prospect)
           if (attachmentContent.length > MAX_ATTACHMENT_BASE64_LENGTH) {
@@ -950,6 +967,10 @@ export function EmailDraftsPage() {
             : {}),
         }
       }))
+      const minimalFormat = pendingPreviews[0]?.minimalFormat ?? false
+      if (pendingPreviews.some((preview) => preview.minimalFormat !== minimalFormat)) {
+        throw new Error('This batch mixes plain-text and branded formats. Regenerate the previews together before sending.')
+      }
       const functionClient = supabase as typeof supabase & {
         functions: {
           invoke: (
@@ -977,13 +998,13 @@ export function EmailDraftsPage() {
       }
       if (currentBatch.length) batches.push(currentBatch)
 
-      const inlineLogo = await createInlineEmailLogo()
+      const inlineLogo = minimalFormat ? undefined : await createInlineEmailLogo()
       const batchSenderName = pendingPreviews[0]?.aiApproach
         ? pendingPreviews[0].aiSenderName || ''
         : effectiveSignature.senderName
       for (const batch of batches) {
         const { data, error } = await functionClient.functions.invoke('send-outreach', {
-          body: { batchId: outreachBatchId, emails: batch, complianceConfirmed, inlineLogo, senderName: batchSenderName },
+          body: { batchId: outreachBatchId, emails: batch, complianceConfirmed, inlineLogo, minimalFormat, senderName: batchSenderName },
         })
         if (error) throw new Error(await getOutreachFunctionError(error))
         if (!isSendOutreachResponse(data)) {
@@ -1067,7 +1088,6 @@ export function EmailDraftsPage() {
           ) => Promise<{ data: unknown; error: Error | null }>
         }
       }
-      const inlineLogo = await createInlineEmailLogo()
       const { data, error } = await functionClient.functions.invoke('send-outreach', {
         body: {
           batchId: crypto.randomUUID(),
@@ -1077,7 +1097,7 @@ export function EmailDraftsPage() {
             body: manualBody.trim(),
           },
           complianceConfirmed: true,
-          inlineLogo,
+          minimalFormat: true,
           senderName: effectiveSignature.senderName,
         },
       })
@@ -1125,8 +1145,9 @@ export function EmailDraftsPage() {
         const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
         if (!prospect) throw new Error('A selected prospect is no longer available.')
 
+        const minimalFormat = !hasPreviousSend(prospect) && !REPORT_ATTACHMENT_CLAIM.test(draft.body)
         let attachment: { filename: string; content: string } | undefined
-        if (prospect.website) {
+        if (prospect.website && !minimalFormat) {
           const analysis = analysisByProspect.get(prospect.id)
           if (!analysis || !hasMatchingWebsiteAnalysis(prospect, analysis)) {
             throw new Error(`${prospect.business_name}: a current website review is required before sending.`)
@@ -1145,6 +1166,7 @@ export function EmailDraftsPage() {
 
         return {
           draft,
+          minimalFormat,
           payload: {
             prospect_id: prospect.id,
             subject: draft.subject.trim(),
@@ -1164,7 +1186,6 @@ export function EmailDraftsPage() {
       }
       const batchId = savedDraftBatchId || crypto.randomUUID()
       if (!savedDraftBatchId) setSavedDraftBatchId(batchId)
-      const inlineLogo = await createInlineEmailLogo()
       let currentBatch: typeof emailPayload = []
       let currentAttachmentLength = 0
       const batches: typeof emailPayload[] = []
@@ -1173,6 +1194,7 @@ export function EmailDraftsPage() {
         const attachmentLength = email.payload.attachment?.content.length ?? 0
         if (
           currentBatch.length >= MAX_SEND_REQUEST_SIZE ||
+          (currentBatch.length > 0 && currentBatch[0]?.minimalFormat !== email.minimalFormat) ||
           currentAttachmentLength + attachmentLength > MAX_BATCH_ATTACHMENT_LENGTH
         ) {
           batches.push(currentBatch)
@@ -1186,11 +1208,14 @@ export function EmailDraftsPage() {
 
       return batches.reduce<Promise<SavedDraftSendMutationResult>>(async (previousPromise, batch) => {
         const previous = await previousPromise
+        const minimalFormat = batch[0]?.minimalFormat ?? false
+        const inlineLogo = minimalFormat ? undefined : await createInlineEmailLogo()
         const { data, error } = await functionClient.functions.invoke('send-outreach', {
           body: {
             batchId,
             emails: batch.map(({ payload }) => payload),
             complianceConfirmed: true,
+            minimalFormat,
             inlineLogo,
             senderName: effectiveSignature.senderName,
           },
@@ -1720,6 +1745,23 @@ export function EmailDraftsPage() {
             </select>
             <span className="block text-xs text-slate-500">Follow-ups use the most recently sent email for each selected prospect.</span>
           </label>
+          {followUpStage === 'none' && (
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={attachWebsiteReview}
+                onChange={(event) => setAttachWebsiteReview(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="block font-medium">Attach the website review PDF</span>
+                <span className="mt-1 block text-xs text-slate-500">
+                  When off, first-contact emails use plain text without the logo; saved audit evidence still personalizes the message.
+                  When on, the matching PDF and branded HTML are included. This setting applies to the next generated batch.
+                </span>
+              </span>
+            </label>
+          )}
           <label className="block space-y-1">
             <span className="text-sm font-medium text-slate-700">Campaign for saved drafts (optional)</span>
             <select
@@ -1732,6 +1774,11 @@ export function EmailDraftsPage() {
             </select>
           </label>
         </div>
+        {followUpStage === 'none' && (
+          <p className="text-xs text-slate-500">
+            For a clean inbox-placement comparison, turn off Resend open and click tracking for the sending domain. Those settings apply across the domain, and are not controlled by this app.
+          </p>
+        )}
         <label className="block space-y-1">
           <span className="text-sm font-medium text-slate-700">Extra context or offer details (optional)</span>
           <textarea
@@ -1747,18 +1794,12 @@ export function EmailDraftsPage() {
         <details className="rounded-lg border border-slate-200 p-3">
           <summary className="cursor-pointer text-sm font-medium text-slate-700">Email signature</summary>
           <p className="mt-2 text-xs text-slate-500">
-            AI-generated drafts use the sender name, business, and email entered here. Blank fields fall back to your saved account profile.
+            Generated signatures use only the sender name and business. The From and Reply-To addresses come from the configured mail sender.
           </p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {([
               ['businessName', 'Business name'],
               ['senderName', 'Sender name'],
-              ['jobTitle', 'Job title'],
-              ['website', 'Website'],
-              ['email', 'Business email'],
-              ['phone', 'Telephone'],
-              ['socialLinks', 'Social links (optional)'],
-              ['location', 'Location'],
             ] as const).map(([key, label]) => (
               <label key={key} className="block space-y-1">
                 <span className="text-xs font-medium text-slate-600">{label}</span>
@@ -1912,7 +1953,6 @@ export function EmailDraftsPage() {
                       {preview.aiApproach && (
                         <p className="mt-1 break-words text-xs text-slate-600">
                           Sender identity: {preview.aiSenderName || 'No profile name set'} · {preview.aiSenderBusiness || 'ARLOTECH Digital Solutions'}
-                          {preview.aiSenderEmail ? ` · ${preview.aiSenderEmail}` : ' · No profile email available'}
                         </p>
                       )}
                       {hasPreviousSend(prospect) && (
@@ -1922,6 +1962,9 @@ export function EmailDraftsPage() {
                       )}
                       {preview.has_website_report && (
                         <p className="mt-1 text-xs text-green-700">The matching website review PDF will be attached.</p>
+                      )}
+                      {preview.minimalFormat && (
+                        <p className="mt-1 text-xs text-slate-600">Plain-text first contact: no branded HTML, logo, or PDF.</p>
                       )}
                       {preview.has_website_report && (
                         <p className="mt-1 text-xs font-medium text-slate-600">
