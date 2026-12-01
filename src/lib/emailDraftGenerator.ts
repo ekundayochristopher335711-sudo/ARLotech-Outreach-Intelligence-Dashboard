@@ -15,6 +15,8 @@ import {
 } from '@/lib/emailPersonalization'
 import { rateLighthouseFinding } from '@/lib/websiteAudit'
 
+const shortServiceOffer = 'We design and improve websites to help visitors understand services and get in touch more easily'
+
 export const OUTREACH_STRATEGIES = [
   'general_review',
   'technical_improvement',
@@ -295,7 +297,7 @@ export function generateProfessionalEmailDraft(input: {
       salutation,
       '',
       `We noticed on ${name}'s website that ${finding.title.charAt(0).toLowerCase()}${finding.title.slice(1)}. ${finding.why}`,
-      'We design and improve websites to help visitors understand services and get in touch more easily.',
+      `${shortServiceOffer}.`,
       'Could you share what you would like your website to help visitors do?',
       '',
       signoff(tone, signature),
@@ -480,6 +482,7 @@ export function validateProfessionalEmailDraft(
       prospect.website &&
       !isFollowUp &&
       draft.observationsUsed.length > 0 &&
+      !body.includes(shortServiceOffer.toLowerCase()) &&
       !/designs and builds new websites, and improves existing ones with focused updates/i.test(draft.body)
     ) {
       errors.push('Include Arlotech’s offer to build new websites and improve existing ones.')
