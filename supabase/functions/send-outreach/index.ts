@@ -368,12 +368,8 @@ serve(async (req) => {
       const latestInbound = latestInboundResult.data
       const latestOutbound = latestOutboundResult.data
       if (latestInbound) {
-        const inboundTime = Date.parse(latestInbound.received_at || latestInbound.created_at || '')
-        const outboundTime = Date.parse(latestOutbound?.sent_at || latestOutbound?.created_at || '')
-        if (!Number.isFinite(inboundTime) || !Number.isFinite(outboundTime) || inboundTime > outboundTime) {
-          results.push({ ...result, error: 'A prospect reply is waiting. Continue the conversation from Replies before sending another outreach email.' })
-          continue
-        }
+        results.push({ ...result, error: 'This prospect has replied. Continue the conversation from Replies; new outreach emails are blocked after an inbound response.' })
+        continue
       }
       if (prospect) {
         const websiteAudits = analysesByProspect.get(prospect.id) ?? []
