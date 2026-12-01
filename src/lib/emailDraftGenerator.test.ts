@@ -5,6 +5,7 @@ import {
   rewriteProfessionalEmail,
   validateProfessionalEmailDraft,
 } from './emailDraftGenerator'
+import { removeDraftHyphens } from './emailPersonalization'
 
 const prospect = {
   business_name: 'AK Plumbing and Heating',
@@ -95,12 +96,7 @@ describe('professional email draft generation', () => {
 
     expect(result.body).toContain("A review of AK Plumbing and Heating's website highlighted one area that may be worth a closer look.")
     expect(result.body).not.toContain('business phone number is easy to find')
-    expect(result.body).toContain('ARLOTECH')
-    expect(result.body).toContain('Lead Web Developer')
-    expect(result.body).toContain('arlotech.com.ng')
-    expect(result.body).toContain('info@arlotech.com.ng')
-    expect(result.body).not.toContain('+2348166419332')
-    expect(result.body).toContain('Lagos, Nigeria')
+    expect(result.body).toMatch(/\nKind regards,\nARLOTECH\nArlotech Digital Solutions$/)
   })
 
   it('describes a loading finding in plain language without measurements', () => {
@@ -123,7 +119,8 @@ describe('professional email draft generation', () => {
 
     expect(result.body).toContain('main page content takes too long to appear')
     expect(result.body).toContain('A longer wait can frustrate someone looking for help')
-    expect(result.body).toContain('people looking for plumbing or heating support')
+    expect(result.body).toContain("We noticed on AK Plumbing and Heating's website")
+    expect(result.observationsUsed).toHaveLength(1)
     expect(result.body).not.toMatch(/4\.8 s|Lighthouse|PageSpeed|LCP|score|guarantee|increase revenue/i)
   })
 
@@ -313,7 +310,7 @@ describe('professional email draft generation', () => {
       includeReport: true,
     })
 
-    expect(result.body).toContain('Hi there,')
+    expect(result.body.split('\n')[0]).toBe('Hello,')
     expect(result.body).toContain('your business')
     expect(result.body).not.toMatch(/attached|plumbing|heating|4\.8 s|Lighthouse/i)
     expect(result.includesReportReference).toBe(false)
@@ -363,8 +360,14 @@ describe('professional email draft generation', () => {
     expect(() => generateProfessionalEmailDraft({
       prospect: { ...uncategorizedProspect, website: null },
     })).toThrow('Add a website link')
-    expect(websiteDraft.body).toContain('designs and builds new websites, and improves existing ones with focused updates')
+    expect(websiteDraft.body).toContain('We design and improve websites')
     expect(websiteDraft.body).not.toMatch(/plumbing|heating|electrician|contractor/i)
+    const withoutOffer = {
+      ...websiteDraft,
+      body: websiteDraft.body.split('\n').filter(line => !line.startsWith('We design and improve websites')).join('\n'),
+    }
+    expect(validateProfessionalEmailDraft(withoutOffer, uncategorizedProspect, true, websiteDraft.subjectSuggestions[0]).errors)
+      .toContain('Include Arlotech’s offer to build new websites and improve existing ones.')
   })
 
   it('allows an audit based email without a business category', () => {
@@ -392,7 +395,7 @@ describe('professional email draft generation', () => {
     expect(validation.errors).toEqual([])
   })
 
-  it('removes hyphens from generated email copy while preserving hyphens in contact links', () => {
+  it('removes hyphens from first-contact copy and omits signature contact links', () => {
     const result = generateProfessionalEmailDraft({
       prospect: { ...prospect, business_name: 'North-Star Cafe', business_category: 'Food-Service' },
       analysis: analysis({
@@ -408,19 +411,20 @@ describe('professional email draft generation', () => {
         website: 'north-star.example',
       },
     })
-    const copyWithoutContactLinks = `${result.subjectSuggestions.join('\n')}\n${result.body}`
-      .replace('hello@north-star.example', '')
-      .replace('north-star.example', '')
-
-    expect(copyWithoutContactLinks).not.toContain('-')
-    expect(result.body).toContain('hello@north-star.example')
-    expect(result.body).toContain('north-star.example')
+    expect(`${result.subjectSuggestions.join('\n')}\n${result.body}`).not.toContain('-')
+    expect(result.body).toContain('North Star Cafe')
+    expect(result.body).not.toMatch(/hello@|\.example/i)
     expect(validateProfessionalEmailDraft(
       result,
       { ...prospect, business_name: 'North-Star Cafe', business_category: 'Food-Service' },
       true,
       result.subjectSuggestions[0],
     ).errors).toEqual([])
+  })
+
+  it('preserves hyphens in email addresses and URLs when formatting outreach copy', () => {
+    expect(removeDraftHyphens('North-Star Cafe: hello@north-star.example or https://north-star.example/contact-us'))
+      .toBe('North Star Cafe: hello@north-star.example or https://north-star.example/contact-us')
   })
 
   it('prioritizes a small number of confirmed findings rather than listing every issue', () => {
@@ -459,7 +463,7 @@ describe('professional email draft generation', () => {
     expect(result.body).not.toContain('an individual accessibility check failed')
     expect(result.body).not.toContain('your website failed accessibility')
     expect(result.body).not.toContain('overall accessibility score')
-    expect(result.body).toContain('designs and builds new websites, and improves existing ones with focused updates')
+    expect(result.body).toContain('We design and improve websites')
   })
 
   it('builds a contextual follow-up without claiming a previous conversation happened', () => {
