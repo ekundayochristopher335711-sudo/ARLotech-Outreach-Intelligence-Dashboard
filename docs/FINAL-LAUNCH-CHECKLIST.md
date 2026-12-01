@@ -84,6 +84,7 @@ Use a test prospect and a website you are authorized to review. Do not begin wit
 - [ ] Save a proposal draft from Growth Center, export the PDF, and confirm the saved record remains a draft until an operator changes its status.
 - [ ] Verify that a `Do Not Contact` prospect and suppressed email address remain blocked from sending.
 - [ ] Send one test email to an address you control, then verify the sent record, reply handling, and unsubscribe flow.
+- [ ] Leave one test reply unanswered and confirm Email Drafts blocks a new outreach send; reply from the app, then confirm a later reviewed send can proceed.
 - [ ] Check that no automatic follow-up email is sent: follow-up tasks are reminders for a person to act.
 
 ## 6. Before real outreach

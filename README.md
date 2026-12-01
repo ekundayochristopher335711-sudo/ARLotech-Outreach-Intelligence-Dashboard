@@ -61,6 +61,8 @@ Outreach batches are sent individually through the `send-outreach` Supabase Edge
 
 Replies sent to your configured Resend receiving domain are recorded by the `resend-inbound` Edge Function. Automatic follow-up sending is not implemented.
 
+When a prospect or recipient has an unanswered reply in recorded email history, the app blocks another outreach send and directs the operator to **Replies** to continue the conversation. Send the response from the app so the recorded thread state stays current. The server repeats this check immediately before sending; if recent reply history cannot be verified, it withholds the send.
+
 
 ## Website Intelligence integrations
 
