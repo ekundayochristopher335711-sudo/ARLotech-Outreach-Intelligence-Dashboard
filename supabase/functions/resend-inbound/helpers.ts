@@ -1,9 +1,57 @@
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-export type ResendTrackedEmailEvent = 'email.opened' | 'email.received'
+export type ResendTrackedEmailEvent =
+  | 'email.opened'
+  | 'email.received'
+  | 'email.delivered'
+  | 'email.delivery_delayed'
+  | 'email.bounced'
+  | 'email.complained'
+  | 'email.suppressed'
+
+export type ResendNotificationEvent = 'email.opened' | 'email.received'
 
 export function trackedEmailEventType(value: unknown): ResendTrackedEmailEvent | null {
-  return value === 'email.opened' || value === 'email.received' ? value : null
+  return value === 'email.opened' ||
+    value === 'email.received' ||
+    value === 'email.delivered' ||
+    value === 'email.delivery_delayed' ||
+    value === 'email.bounced' ||
+    value === 'email.complained' ||
+    value === 'email.suppressed'
+    ? value
+    : null
+}
+
+export function providerEmailStatus(eventType: ResendTrackedEmailEvent) {
+  switch (eventType) {
+    case 'email.delivered':
+      return 'delivered'
+    case 'email.delivery_delayed':
+      return 'delivery_delayed'
+    case 'email.bounced':
+      return 'bounced'
+    case 'email.complained':
+      return 'complained'
+    case 'email.suppressed':
+      return 'suppressed'
+    default:
+      return null
+  }
+}
+
+const EMAIL_STATUS_RANK: Record<string, number> = {
+  sent: 1,
+  delivery_delayed: 2,
+  delivered: 3,
+  bounced: 4,
+  suppressed: 4,
+  complained: 5,
+  failed: 5,
+}
+
+export function shouldApplyProviderEmailStatus(currentStatus: string, nextStatus: string) {
+  return (EMAIL_STATUS_RANK[nextStatus] ?? 0) > (EMAIL_STATUS_RANK[currentStatus] ?? 0)
 }
 
 export function isTrustedPushEndpoint(value: string) {
@@ -29,7 +77,7 @@ export function isTrustedPushEndpoint(value: string) {
 }
 
 export function notificationContent(
-  eventType: ResendTrackedEmailEvent,
+  eventType: ResendNotificationEvent,
   emailId: string,
   subject: string,
   senderEmail = '',

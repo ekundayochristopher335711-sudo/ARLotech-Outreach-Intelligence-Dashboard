@@ -229,6 +229,7 @@ export interface DashboardMetrics {
   total_prospects: number
   prospects_contacted: number
   emails_sent: number
+  reply_rate: number
   replies_received: number
   interested_prospects: number
   follow_ups_due: number

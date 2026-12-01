@@ -406,7 +406,7 @@ export function EmailDraftsPage() {
         .select('id, prospect_id, recipient_email, subject, body, created_at')
         .eq('user_id', userId)
         .eq('direction', 'outbound')
-        .eq('status', 'sent')
+        .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed'])
       if (error) throw error
       return data
     },

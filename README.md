@@ -143,7 +143,7 @@ npx supabase functions deploy send-outreach
 
 ### Receive email replies
 
-Configure Resend Receiving for the domain used by `OUTREACH_REPLY_TO_EMAIL`. Add the MX records shown in Resend's Receiving settings. If your main domain already uses another email provider, do not replace its MX records; use a dedicated receiving subdomain instead. In Resend, set an `email.received` webhook destination to:
+Configure Resend Receiving for the domain used by `OUTREACH_REPLY_TO_EMAIL`. Add the MX records shown in Resend's Receiving settings. If your main domain already uses another email provider, do not replace its MX records; use a dedicated receiving subdomain instead. Set one `resend-inbound` webhook destination and subscribe it to `email.received`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, and `email.complained`. Also select `email.suppressed` to keep provider-blocked recipients on the local suppression list. Add `email.opened` only if you want possible-open notifications.
 
 ```text
 https://your-project-ref.supabase.co/functions/v1/resend-inbound
@@ -158,11 +158,13 @@ npx supabase functions deploy resend-inbound
 npx supabase functions deploy send-reply
 ```
 
-The receiver verifies Resend's signature, retrieves the message body from Resend, and links it to the most recent sent message from the same sender address. Replies without a matching recorded outbound recipient are acknowledged but not stored. After setup, send a new test email and reply to it; confirm that the webhook delivery succeeds in Resend and that the message appears on the Replies page. Replies to older messages continue to go to the address shown in those messages. Keep the signing secret server-side; never add it to Vite environment variables or frontend code.
+The receiver verifies Resend's signature, retrieves the message body from Resend, and links it to the most recent sent message from the same sender address. Delivery, delay, bounce, complaint, and suppression events update the matching outbound message; permanent bounces, complaints, and provider suppressions are also added to the local suppression list. Replies without a matching recorded outbound recipient are acknowledged but not stored. After setup, send a new test email and reply to it; confirm that the webhook delivery succeeds in Resend and that the message appears on the Replies page. Replies to older messages continue to go to the address shown in those messages. Keep the signing secret server-side; never add it to Vite environment variables or frontend code.
+
+Resend's `email.delivered` event means the recipient's mail server accepted the message. It does not confirm Inbox placement or the Gmail Primary tab. Review actual placement with seed accounts at the target mailbox providers and use complaint, bounce, delay, and reply trends to guide sending decisions.
 
 ### Possible email-open tracking and browser notifications
 
-Resend open events are estimates: privacy tools and image proxies may trigger an open without a person reading the email. To enable them, turn on open tracking for the sending domain in Resend and add `email.opened` to the existing `resend-inbound` webhook's subscribed event types. Keep `email.received` enabled for replies.
+Resend open events are estimates: privacy tools and image proxies may trigger an open without a person reading the email. To enable them, turn on open tracking for the sending domain in Resend and add `email.opened` to the existing `resend-inbound` webhook's subscribed event types. Keep the delivery events and `email.received` enabled for replies and provider status reporting.
 
 Persistent browser notifications use Web Push and do not send notification emails or consume Resend sending quota. Generate one VAPID key pair with a trusted Web Push key generator:
 

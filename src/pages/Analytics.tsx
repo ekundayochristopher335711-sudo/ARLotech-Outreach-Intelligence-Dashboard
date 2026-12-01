@@ -39,10 +39,10 @@ export function AnalyticsDashboard() {
       ] = await Promise.all([
         supabase.from('prospects').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabase.from('campaigns').select('id', { count: 'exact', head: true }).eq('user_id', userId),
-        supabase.from('email_messages').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('direction', 'outbound').eq('status', 'sent'),
+        supabase.from('email_messages').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('direction', 'outbound').in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed']),
         supabase.from('email_messages').select('id', { count: 'exact', head: true }).eq('user_id', userId).or('direction.eq.inbound,status.eq.replied'),
         supabase.from('follow_up_sequences').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'Active').lte('next_action_at', now.toISOString()),
-        supabase.from('email_messages').select('sent_at').eq('user_id', userId).eq('direction', 'outbound').eq('status', 'sent').gte('sent_at', chartStart.toISOString()),
+        supabase.from('email_messages').select('sent_at').eq('user_id', userId).eq('direction', 'outbound').in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed']).gte('sent_at', chartStart.toISOString()),
         supabase.from('email_messages').select('received_at, direction, status').eq('user_id', userId).gte('received_at', replyWindowStart).or('direction.eq.inbound,status.eq.replied'),
         supabase.from('email_messages').select('direction,status,thread_id,prospect_id,recipient_email,sender_email').eq('user_id', userId),
       ])
@@ -102,7 +102,7 @@ export function AnalyticsDashboard() {
   const cards = [
     { label: 'Prospects', value: data?.prospects ?? 0, icon: Users, color: 'bg-blue-100 text-blue-600' },
     { label: 'Campaigns', value: data?.campaigns ?? 0, icon: BarChart3, color: 'bg-purple-100 text-purple-600' },
-    { label: 'Emails sent', value: data?.sent ?? 0, icon: Mail, color: 'bg-indigo-100 text-indigo-600' },
+    { label: 'Outbound submissions', value: data?.sent ?? 0, icon: Mail, color: 'bg-indigo-100 text-indigo-600' },
     { label: 'Replies received', value: data?.replies ?? 0, icon: MessageCircle, color: 'bg-green-100 text-green-600' },
     { label: 'Reply rate', value: `${data?.replyRate ?? 0}%`, icon: BarChart3, color: 'bg-amber-100 text-amber-600' },
     { label: 'Follow-ups due', value: data?.due ?? 0, icon: Mail, color: 'bg-rose-100 text-rose-600' },
@@ -129,7 +129,7 @@ export function AnalyticsDashboard() {
       <Card className="p-5">
         <div className="mb-5">
           <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'TRANSMISSION ACTIVITY' : 'Email activity'}</h2>
-          <p className="text-sm text-slate-500">Emails sent and replies received per day over the last 14 days</p>
+          <p className="text-sm text-slate-500">Outbound submissions and replies recorded per day over the last 14 days</p>
         </div>
         <div className="flex h-56 items-end gap-2 overflow-x-auto border-b border-slate-200 pb-2">
           {dailyActivity.map((day) => (

@@ -4,6 +4,8 @@ import {
   isTrustedPushEndpoint,
   normalizedEmail,
   notificationContent,
+  providerEmailStatus,
+  shouldApplyProviderEmailStatus,
   trackedEmailEventType,
 } from './helpers'
 
@@ -23,7 +25,18 @@ describe('inbound reply normalization', () => {
   it('creates idempotent, cautious notifications for opens and replies', () => {
     expect(trackedEmailEventType('email.opened')).toBe('email.opened')
     expect(trackedEmailEventType('email.received')).toBe('email.received')
-    expect(trackedEmailEventType('email.delivered')).toBeNull()
+    expect(trackedEmailEventType('email.delivered')).toBe('email.delivered')
+    expect(trackedEmailEventType('email.delivery_delayed')).toBe('email.delivery_delayed')
+    expect(trackedEmailEventType('email.bounced')).toBe('email.bounced')
+    expect(trackedEmailEventType('email.complained')).toBe('email.complained')
+    expect(trackedEmailEventType('email.suppressed')).toBe('email.suppressed')
+    expect(trackedEmailEventType('domain.updated')).toBeNull()
+    expect(providerEmailStatus('email.delivered')).toBe('delivered')
+    expect(providerEmailStatus('email.bounced')).toBe('bounced')
+    expect(providerEmailStatus('email.opened')).toBeNull()
+    expect(shouldApplyProviderEmailStatus('sent', 'delivered')).toBe(true)
+    expect(shouldApplyProviderEmailStatus('delivered', 'delivery_delayed')).toBe(false)
+    expect(shouldApplyProviderEmailStatus('complained', 'delivered')).toBe(false)
     expect(notificationContent('email.opened', 'resend-id', 'A quick note')).toEqual({
       source_key: 'resend:email.opened:resend-id',
       title: 'Possible email open',

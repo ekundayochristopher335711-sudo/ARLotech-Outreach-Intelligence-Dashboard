@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, BadgeCheck, Download, Gauge, MailCheck, ShieldAlert, Sparkles, Target, FileText } from 'lucide-react'
+import { ArrowUpRight, BadgeCheck, CalendarClock, Download, Gauge, MailCheck, ShieldAlert, Sparkles, Target, FileText, HandCoins } from 'lucide-react'
 import jsPDF from 'jspdf'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -14,6 +14,7 @@ import { toast } from 'sonner'
 type ProspectRow = { id: string; business_name: string; email: string | null; website: string | null; business_category: string | null; status: string; do_not_contact: boolean; created_at: string }
 type AuditRow = { prospect_id: string | null; overall_score: number | null; performance_score: number | null; seo_score: number | null; accessibility_score: number | null; best_practices_score: number | null; created_at?: string | null }
 type MessageRow = EmailMetricMessage & { sent_at: string | null; received_at: string | null; body: string | null }
+type ProposalRow = { id: string; prospect_id: string; title: string; amount: number | null; currency: string; status: string; follow_up_at: string | null; sent_at: string | null; created_at: string }
 
 function parseProposalAmount(value: string) {
   const currency = /₦|NGN/i.test(value) ? 'NGN' : /£|GBP/i.test(value) ? 'GBP' : /€|EUR/i.test(value) ? 'EUR' : /\$|USD/i.test(value) ? 'USD' : 'NGN'
@@ -23,6 +24,14 @@ function parseProposalAmount(value: string) {
 
 function proposalFileName(value: string) {
   return value.trim().replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'prospect'
+}
+
+function formatProposalAmount(amount: number, currency: string) {
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount)
+  } catch {
+    return `${currency.toUpperCase()} ${amount.toLocaleString()}`
+  }
 }
 
 export function GrowthCenterPage() {
@@ -42,18 +51,20 @@ export function GrowthCenterPage() {
     queryKey: ['growth-center'],
     queryFn: async () => {
       const userId = await getCurrentUserId()
-      const [prospects, audits, messages, sequences] = await Promise.all([
+      const [prospects, audits, messages, sequences, proposals] = await Promise.all([
         supabase.from('prospects').select('id,business_name,email,website,business_category,status,do_not_contact,created_at').eq('user_id', userId),
         supabase.from('website_analyses').select('prospect_id,overall_score,performance_score,seo_score,accessibility_score,best_practices_score,created_at').eq('user_id', userId).eq('analysis_status', 'completed'),
         supabase.from('email_messages').select('direction,status,thread_id,prospect_id,recipient_email,sender_email,sent_at,received_at,body').eq('user_id', userId),
         supabase.from('follow_up_sequences').select('id,prospect_id,status,next_action_at').eq('user_id', userId),
+        supabase.from('prospect_proposals').select('id,prospect_id,title,amount,currency,status,follow_up_at,sent_at,created_at').eq('user_id', userId),
       ])
-      for (const result of [prospects, audits, messages, sequences]) if (result.error) throw result.error
+      for (const result of [prospects, audits, messages, sequences, proposals]) if (result.error) throw result.error
       return {
         prospects: (prospects.data || []) as ProspectRow[],
         audits: (audits.data || []) as AuditRow[],
         messages: (messages.data || []) as MessageRow[],
         sequences: sequences.data || [],
+        proposals: (proposals.data || []) as ProposalRow[],
         asOf: Date.now(),
       }
     },
@@ -63,6 +74,7 @@ export function GrowthCenterPage() {
     audits: AuditRow[]
     messages: MessageRow[]
     sequences: Array<{ id: string; prospect_id: string | null; status: string; next_action_at: string | null }>
+    proposals: ProposalRow[]
     asOf: number
   } | undefined
   const saveProposalMutation = useMutation({
@@ -95,25 +107,74 @@ export function GrowthCenterPage() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['prospect-crm', proposalProspect, 'proposals'] })
+      await queryClient.invalidateQueries({ queryKey: ['growth-center'] })
       toast.success('Proposal saved to the prospect relationship workspace')
     },
     onError: (error: Error) => toast.error(error.message || 'Could not save the proposal.'),
   })
   const auditByProspect = useMemo(() => new Map([...((data?.audits || []).filter(a => a.prospect_id))].sort((a,b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()).map(a => [a.prospect_id as string, a])), [data?.audits])
   const ranked = useMemo(() => (data?.prospects || []).map(prospect => ({ prospect, ...scoreProspectOpportunity(prospect, auditByProspect.get(prospect.id)) })).filter(x => x.eligible).sort((a,b) => b.score - a.score), [data?.prospects, auditByProspect])
-  const sent = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status === 'sent').length
-  const replies = (data?.messages || []).filter(m => m.direction === 'inbound' || m.status === 'replied').length
+  const outboundSentStatuses = new Set(['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed'])
+  const sent = (data?.messages || []).filter(m => m.direction === 'outbound' && outboundSentStatuses.has(m.status?.toLowerCase() || '')).length
+  const delivered = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'delivered').length
+  const deliveryDelayed = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'delivery_delayed').length
+  const bounced = (data?.messages || []).filter(m => m.direction === 'outbound' && ['bounced', 'failed'].includes(m.status?.toLowerCase() || '')).length
+  const complained = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'complained').length
+  const suppressed = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'suppressed').length
   const replyRate = calculateReplyRate(data?.messages || [])
   const won = (data?.prospects || []).filter(p => p.status === 'Won').length
   const pipelineStages = ['New', 'Ready for Outreach', 'Contacted', 'Replied', 'Interested', 'Meeting Booked', 'Won'].map(status => ({ status, count: (data?.prospects || []).filter(p => p.status === status).length }))
-  const failedSends = (data?.messages || []).filter(m => ['failed', 'bounced', 'undelivered'].includes(m.status?.toLowerCase() || '')).length
   const meetings = (data?.prospects || []).filter(p => p.status === 'Meeting Booked').length
   const interested = (data?.prospects || []).filter(p => p.status === 'Interested').length
   const due = (data?.sequences || []).filter((s: {status: string; next_action_at: string | null}) => s.status === 'Active' && s.next_action_at && Date.parse(s.next_action_at) <= (data?.asOf ?? 0)).length
+  const proposalRows = data?.proposals || []
+  const sentProposals = proposalRows.filter(proposal => proposal.status === 'Sent')
+  const acceptedProposals = proposalRows.filter(proposal => proposal.status === 'Accepted')
+  const decidedProposals = proposalRows.filter(proposal => ['Accepted', 'Declined'].includes(proposal.status))
+  const proposalAcceptanceRate = decidedProposals.length ? Math.round(acceptedProposals.length / decidedProposals.length * 100) : null
+  const sumByCurrency = (proposals: ProposalRow[]) => {
+    const totals = new Map<string, number>()
+    for (const proposal of proposals) {
+      if (proposal.amount === null) continue
+      const currency = proposal.currency.toUpperCase()
+      totals.set(currency, (totals.get(currency) || 0) + Number(proposal.amount))
+    }
+    return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b))
+  }
+  const openProposalValues = sumByCurrency(sentProposals)
+  const acceptedProposalValues = sumByCurrency(acceptedProposals)
   const linkedProspects = (data?.prospects || []).filter(p => (data?.messages || []).some(m => m.prospect_id === p.id && m.direction === 'outbound'))
   const repliedProspects = linkedProspects.filter(p => (data?.messages || []).some(m => m.prospect_id === p.id && (m.direction === 'inbound' || m.status?.toLowerCase() === 'replied')))
   const latestMessageFor = (id: string, direction: string) => (data?.messages || []).filter(m => m.prospect_id === id && m.direction === direction).sort((a,b) => new Date(b.received_at || b.sent_at || 0).getTime() - new Date(a.received_at || a.sent_at || 0).getTime())[0]
-  const followUpRecommendations = (data?.prospects || []).map(prospect => { const inbound = latestMessageFor(prospect.id, 'inbound'); const outbound = latestMessageFor(prospect.id, 'outbound'); return { prospect, ...recommendNextOutreachAction({ status: prospect.status, do_not_contact: prospect.do_not_contact, latestInbound: inbound?.body, latestOutboundAt: outbound?.sent_at }) } }).filter(item => item.safeToDraft || item.action === 'Stop outreach' || item.action === 'Pause and investigate').slice(0, 8)
+  const followUpRecommendations = (data?.prospects || []).map(prospect => { const inbound = latestMessageFor(prospect.id, 'inbound'); const outbound = latestMessageFor(prospect.id, 'outbound'); return { prospect, ...recommendNextOutreachAction({ status: prospect.status, do_not_contact: prospect.do_not_contact, latestInbound: inbound?.body, latestOutboundAt: outbound?.sent_at, bounced: ['bounced', 'failed'].includes(outbound?.status?.toLowerCase() || ''), complained: outbound?.status?.toLowerCase() === 'complained' }) } }).filter(item => item.safeToDraft || item.action === 'Stop outreach' || item.action === 'Pause and investigate').slice(0, 8)
+  const prospectById = new Map((data?.prospects || []).map(prospect => [prospect.id, prospect]))
+  const dueProposalActions = sentProposals
+    .filter(proposal => proposal.follow_up_at && Date.parse(proposal.follow_up_at) <= (data?.asOf ?? 0))
+    .map(proposal => ({ key: `proposal-${proposal.id}`, prospect: prospectById.get(proposal.prospect_id), title: 'Follow up on proposal', detail: proposal.title, href: `/prospects/${proposal.prospect_id}` }))
+    .filter(action => !!action.prospect)
+  const dueSequenceActions = (data?.sequences || [])
+    .filter(sequence => sequence.status === 'Active' && sequence.next_action_at && Date.parse(sequence.next_action_at) <= (data?.asOf ?? 0))
+    .map(sequence => ({ key: `sequence-${sequence.id}`, prospect: sequence.prospect_id ? prospectById.get(sequence.prospect_id) : undefined, title: 'Complete scheduled follow-up', detail: 'A prospect follow-up is due', href: sequence.prospect_id ? `/prospects/${sequence.prospect_id}` : '/follow-ups' }))
+  const replyActions = followUpRecommendations
+    .filter(item => item.safeToDraft && item.prospect.status.toLowerCase() === 'replied')
+    .map(item => ({ key: `reply-${item.prospect.id}`, prospect: item.prospect, title: item.action, detail: item.reason, href: `/prospects/${item.prospect.id}` }))
+  const priorityActions = ranked
+    .slice(0, 6)
+    .map(({ prospect, score, recommendation }) => ({
+      key: `priority-${prospect.id}`,
+      prospect,
+      title: 'Review top-ranked prospect',
+      detail: `${score}/100 priority · ${recommendation}`,
+      href: prospect.email?.trim() ? `/email-drafts?prospectId=${encodeURIComponent(prospect.id)}` : `/prospects/${prospect.id}`,
+    }))
+  const seenActionProspects = new Set<string>()
+  const dailyActions = [...dueProposalActions, ...replyActions, ...dueSequenceActions, ...priorityActions]
+    .filter(action => {
+      if (!action.prospect || seenActionProspects.has(action.prospect.id)) return false
+      seenActionProspects.add(action.prospect.id)
+      return true
+    })
+    .slice(0, 6)
 
   const exportProposal = async () => {
     const prospect = data?.prospects.find(p => p.id === proposalProspect)
@@ -181,6 +242,10 @@ export function GrowthCenterPage() {
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       {[{label:'Interested prospects',value:interested,icon:Target},{label:'Meetings booked',value:meetings,icon:BadgeCheck},{label:'Clients won',value:won,icon:ArrowUpRight},{label:'Reply rate',value:`${replyRate}%`,icon:MailCheck}].map(item=><Card key={item.label} className="p-5"><div className="flex items-center justify-between"><div><p className="text-2xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-sm text-slate-500">{item.label}</p></div><item.icon className="h-5 w-5 text-slate-400"/></div></Card>)}
     </div>
+    <div className="grid gap-4 xl:grid-cols-2">
+      <Card className="p-5"><div className="mb-4 flex items-center gap-2"><CalendarClock className="h-5 w-5 text-arlotech"/><div><h2 className="font-semibold text-slate-800">Today’s client moves</h2><p className="text-xs text-slate-500">Replies and proposal follow-ups first, then scheduled tasks.</p></div></div><div className="space-y-2">{dailyActions.map(action=><Link key={action.key} to={action.href} className="flex min-h-14 items-center justify-between gap-3 rounded-lg border border-slate-100 p-3 hover:border-arlotech/40 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{action.prospect?.business_name}</p><p className="mt-0.5 text-xs text-slate-500">{action.title} · {action.detail}</p></div><ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400"/></Link>)}{dailyActions.length===0&&<div className="rounded-lg bg-slate-50 p-4"><p className="text-sm font-medium text-slate-800">No overdue reply or proposal actions.</p><p className="mt-1 text-xs text-slate-500">Review the priority list below and choose one prospect for a relevant next step.</p></div>}</div></Card>
+      <Card className="p-5"><div className="mb-4 flex items-center gap-2"><HandCoins className="h-5 w-5 text-emerald-600"/><div><h2 className="font-semibold text-slate-800">Proposal pipeline</h2><p className="text-xs text-slate-500">Track open offers and accepted scope by currency. Accepted values are not cash collected.</p></div></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4"><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{sentProposals.length}</p><p className="text-xs text-slate-500">Awaiting a decision</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{acceptedProposals.length}</p><p className="text-xs text-slate-500">Accepted proposals</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{proposalAcceptanceRate === null ? '—' : `${proposalAcceptanceRate}%`}</p><p className="text-xs text-slate-500">Acceptance of decided proposals</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{proposalRows.filter(proposal=>proposal.status==='Draft').length}</p><p className="text-xs text-slate-500">Drafts to finish</p></div></div><div className="mt-4 grid gap-4 sm:grid-cols-2"><div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Open proposal value</p>{openProposalValues.length ? openProposalValues.map(([currency,amount])=><p key={currency} className="text-sm font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-sm text-slate-500">No priced proposals awaiting a decision.</p>}</div><div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Accepted proposal value</p>{acceptedProposalValues.length ? acceptedProposalValues.map(([currency,amount])=><p key={currency} className="text-sm font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-sm text-slate-500">No accepted proposal value recorded.</p>}</div></div><p className="mt-3 text-[11px] text-slate-400">Acceptance rate excludes drafts, sent offers, and expired proposals; currencies are never combined.</p></Card>
+    </div>
     <Card className="p-5"><div className="mb-4"><h2 className="font-semibold text-slate-800">Client acquisition pipeline</h2><p className="text-xs text-slate-500">Prospect counts by current CRM status; stages are not assumed to be unique conversion cohorts.</p></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">{pipelineStages.map(stage=><div key={stage.status} className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{stage.count}</p><p className="mt-1 text-xs text-slate-500">{stage.status}</p></div>)}</div></Card>
     <div className="grid gap-4 sm:grid-cols-3">
       {[{ label: 'Prospects with outbound email', value: linkedProspects.length }, { label: 'Prospects with recorded reply', value: repliedProspects.length }, { label: 'Prospect reply conversion', value: `${linkedProspects.length ? Math.round(repliedProspects.length / linkedProspects.length * 100) : 0}%` }].map(item => <Card key={item.label} className="p-4"><p className="text-xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-xs text-slate-500">{item.label}</p><p className="mt-1 text-[11px] text-slate-400">Based only on messages linked to prospects.</p></Card>)}
@@ -191,8 +256,8 @@ export function GrowthCenterPage() {
         <div className="space-y-3">{ranked.slice(0,8).map(({prospect,score,factors,recommendation})=><div key={prospect.id} className="rounded-lg border border-slate-100 p-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{prospect.business_name}</p><p className="mt-1 text-xs text-slate-500">{recommendation}</p><p className="mt-1 text-[11px] text-slate-400">{factors.join(' · ')}</p></div><span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${score>=75?'bg-green-100 text-green-700':score>=55?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-600'}`}>{score}/100</span></div></div>)}{ranked.length===0&&<p className="text-sm text-slate-500">Add prospects to see prioritized opportunities.</p>}</div>
         <p className="mt-3 text-xs text-slate-400">Priority is a heuristic, not a prediction of purchase intent. Review each prospect before contacting them.</p>
       </Card>
-      <Card className="p-5"><div className="mb-4 flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-amber-500"/><div><h2 className="font-semibold text-slate-800">Deliverability & sending safety</h2><p className="text-xs text-slate-500">Operational checks based on records currently available in this workspace.</p></div></div>
-        <div className="space-y-3 text-sm"><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Sent messages recorded</span><strong>{sent}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Replies recorded</span><strong>{replies}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Failed / bounced messages recorded</span><strong>{failedSends}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Follow-ups currently due</span><strong>{due}</strong></div><div className="rounded-lg bg-amber-50 p-3 text-amber-900"><p className="font-semibold">SPF / DKIM / DMARC: Unknown</p><p className="mt-1 text-xs leading-5">No authoritative DNS or mailbox reputation integration is configured in this build. These checks remain Unknown until a trusted server-side verifier or provider event confirms them.</p></div><div className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Safety practice: suppress unsubscribes and do-not-contact records, verify recipient addresses, start with small batches, and pause sending if hard bounces or complaints rise. Provider acceptance is not inbox delivery. Opens are not treated as reliable intent signals.</div></div>
+      <Card className="p-5"><div className="mb-4 flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-amber-500"/><div><h2 className="font-semibold text-slate-800">Deliverability & sending safety</h2><p className="text-xs text-slate-500">Provider events update these counts when subscribed in Resend.</p></div></div>
+        <div className="space-y-3 text-sm"><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Messages submitted</span><strong>{sent}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Delivered to recipient mail servers</span><strong>{delivered}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Delivery delayed</span><strong>{deliveryDelayed}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Bounced / failed</span><strong>{bounced}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Spam complaints</span><strong>{complained}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Provider-suppressed</span><strong>{suppressed}</strong></div><div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3"><span className="text-slate-600">Follow-ups currently due</span><strong>{due}</strong></div><div className="rounded-lg bg-amber-50 p-3 text-amber-900"><p className="font-semibold">SPF / DKIM / DMARC: Unknown</p><p className="mt-1 text-xs leading-5">No authoritative DNS or mailbox reputation integration is configured in this build. These checks remain Unknown until a trusted server-side verifier or provider event confirms them.</p></div><div className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">A delivery event means the recipient’s mail server accepted the message; it does not confirm Inbox or Primary tab placement. Pause sending after complaints, suppress unsubscribes and do-not-contact records, and verify addresses. Opens are not treated as reliable intent signals.</div></div>
       </Card>
     </div>
     <Card className="p-5"><div className="mb-4 flex items-center gap-2"><FileText className="h-5 w-5 text-arlotech"/><div><h2 className="font-semibold text-slate-800">Proposal & quotation builder</h2><p className="text-xs text-slate-500">Create a client-specific PDF proposal using confirmed details. Nothing is sent automatically.</p></div></div>

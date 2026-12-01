@@ -26,4 +26,13 @@ describe('email metrics', () => {
       { direction: 'inbound', status: 'received', thread_id: 'thread-other' },
     ])).toBe(0)
   })
+
+  it('keeps reply-rate denominators when provider events replace sent status', () => {
+    expect(calculateReplyRate([
+      { direction: 'outbound', status: 'delivered', thread_id: 'thread-a' },
+      { direction: 'inbound', status: 'received', thread_id: 'thread-a' },
+      { direction: 'outbound', status: 'delivery_delayed', thread_id: 'thread-b' },
+      { direction: 'outbound', status: 'bounced', thread_id: 'thread-c' },
+    ])).toBe(50)
+  })
 })

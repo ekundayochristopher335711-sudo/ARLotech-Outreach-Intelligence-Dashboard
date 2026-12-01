@@ -6,8 +6,10 @@ import {
   isTrustedPushEndpoint,
   normalizedEmail,
   notificationContent,
+  providerEmailStatus,
+  shouldApplyProviderEmailStatus,
   trackedEmailEventType,
-  type ResendTrackedEmailEvent,
+  type ResendNotificationEvent,
 } from './helpers.ts'
 
 const MAX_WEBHOOK_BODY_LENGTH = 1_000_000
@@ -22,6 +24,9 @@ interface ReceivedEvent {
     from?: string
     created_at?: string
     subject?: string
+    to?: unknown
+    bounce?: { message?: string; type?: string; subType?: string }
+    suppressed?: { message?: string; type?: string }
   }
 }
 
@@ -54,7 +59,7 @@ async function notifyUser(
   input: {
     userId: string
     emailMessageId: string
-    eventType: ResendTrackedEmailEvent
+    eventType: ResendNotificationEvent
     emailId: string
     subject: string
     senderEmail?: string
@@ -267,7 +272,7 @@ serve(async (request) => {
         .eq('provider', 'resend')
         .eq('provider_message_id', emailId)
         .eq('direction', 'outbound')
-        .eq('status', 'sent')
+        .in('status', ['sent', 'delivery_delayed', 'delivered'])
         .maybeSingle()
       if (sentMessageError) {
         console.error('Could not find the sent email that was opened.', sentMessageError.message)
@@ -305,6 +310,79 @@ serve(async (request) => {
       return jsonResponse({ received: true, duplicate: !firstOpen })
     }
 
+    const providerStatus = providerEmailStatus(eventType)
+    if (providerStatus) {
+      const { data: sentMessage, error: sentMessageError } = await supabase
+        .from('email_messages')
+        .select('id, user_id, recipient_email, status')
+        .eq('provider', 'resend')
+        .eq('provider_message_id', emailId)
+        .eq('direction', 'outbound')
+        .maybeSingle()
+      if (sentMessageError) {
+        console.error('Could not find the sent email for its provider status event.', sentMessageError.message)
+        return jsonResponse({ error: 'Could not match the provider status event.' }, 500)
+      }
+      if (!sentMessage) {
+        console.info('Ignoring provider status event because no sent email matched its Resend ID.')
+        return jsonResponse({ received: true, ignored: true, reason: 'no_matching_outreach' })
+      }
+
+      const eventRecipients = Array.isArray(event.data?.to) ? event.data.to : []
+      const eventRecipient = normalizedEmail(eventRecipients[0])
+      const messageRecipient = normalizedEmail(sentMessage.recipient_email)
+      if (eventRecipient && messageRecipient && eventRecipient !== messageRecipient) {
+        console.warn('Ignoring provider status event because its recipient does not match the recorded email.')
+        return jsonResponse({ received: true, ignored: true, reason: 'recipient_mismatch' })
+      }
+
+      if (['bounced', 'complained', 'suppressed'].includes(providerStatus) && messageRecipient) {
+        const eventDetail = providerStatus === 'bounced'
+          ? event.data?.bounce?.message
+          : providerStatus === 'suppressed'
+            ? event.data?.suppressed?.message
+            : null
+        const reason = typeof eventDetail === 'string' && eventDetail.trim()
+          ? eventDetail.trim().slice(0, 500)
+          : providerStatus === 'complained'
+            ? 'Recipient marked the email as spam.'
+            : providerStatus === 'bounced'
+              ? 'Resend reported a permanent email bounce.'
+              : 'Resend suppressed this recipient.'
+        const { error: suppressionError } = await supabase.from('suppression_list').upsert({
+          user_id: sentMessage.user_id,
+          email: messageRecipient,
+          normalized_email: messageRecipient,
+          reason,
+          source: `resend_${providerStatus}`,
+        }, { onConflict: 'user_id,normalized_email', ignoreDuplicates: true })
+        if (suppressionError) {
+          console.error('Could not add the provider-blocked recipient to the suppression list.', suppressionError.message)
+          return jsonResponse({ error: 'Could not suppress the provider-blocked recipient.' }, 500)
+        }
+      }
+
+      if (!shouldApplyProviderEmailStatus(sentMessage.status, providerStatus)) {
+        return jsonResponse({ received: true, duplicate: true, status: sentMessage.status })
+      }
+      const { data: updatedMessage, error: updateError } = await supabase
+        .from('email_messages')
+        .update({ status: providerStatus })
+        .eq('id', sentMessage.id)
+        .eq('status', sentMessage.status)
+        .select('id')
+        .maybeSingle()
+      if (updateError) {
+        console.error('Could not store the provider email status.', updateError.message)
+        return jsonResponse({ error: 'Could not update the email status.' }, 500)
+      }
+      return jsonResponse({ received: true, duplicate: !updatedMessage, status: updatedMessage ? providerStatus : sentMessage.status })
+    }
+
+    if (eventType !== 'email.received') {
+      return jsonResponse({ received: true, ignored: true })
+    }
+
     const receivedResponse = await fetch(
       `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
       { headers: { Authorization: `Bearer ${resendApiKey}` } },
@@ -325,7 +403,7 @@ serve(async (request) => {
       .from('email_messages')
       .select('id, user_id, prospect_id, thread_id')
       .eq('direction', 'outbound')
-      .eq('status', 'sent')
+      .in('status', ['sent', 'delivery_delayed', 'delivered', 'complained'])
       .eq('recipient_email', senderEmail)
       .order('sent_at', { ascending: false, nullsFirst: false })
       .limit(1)

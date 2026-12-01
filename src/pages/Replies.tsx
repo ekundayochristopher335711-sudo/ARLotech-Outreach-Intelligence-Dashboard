@@ -109,7 +109,7 @@ export function RepliesPage() {
   const activeOpenThreadId = openThreadId === undefined ? focusedThreadId || threads[0]?.id || null : openThreadId
   const selectedThread = threads.find((thread) => thread.id === activeOpenThreadId) || null
   const repliedMessages = allMessages.filter((message) => message.direction === 'inbound' || message.status === 'replied')
-  const sentMessages = allMessages.filter((message) => message.direction === 'outbound' && message.status === 'sent')
+  const sentMessages = allMessages.filter((message) => message.direction === 'outbound' && ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained'].includes(message.status.toLowerCase()))
   const prospectNames = new Map<string, string>(
     ((prospects || []) as Pick<Prospect, 'id' | 'business_name'>[]).map((prospect) => [prospect.id, prospect.business_name]),
   )

@@ -8,6 +8,7 @@ import { getCurrentUserId, supabase } from '@/lib/supabase'
 import { type DashboardMetrics } from '@/types'
 import { toast } from 'sonner'
 import { exportDashboardPdf } from '@/lib/exportPdf'
+import { calculateReplyRate, type EmailMetricMessage } from '@/lib/emailMetrics'
 
 type DashboardAuditRow = {
   id: string
@@ -40,6 +41,7 @@ export function DashboardPage() {
         { count: receivedReplies, error: repliesError },
         { count: followUpsDue, error: followUpsError },
         { data: statusRows, error: statusError },
+        { data: replyRateMessages, error: replyRateError },
       ] = await Promise.all([
         supabase.from('prospects').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabase
@@ -52,7 +54,7 @@ export function DashboardPage() {
           .select('id', { count: 'exact', head: true })
           .eq('user_id', userId)
           .eq('direction', 'outbound')
-          .eq('status', 'sent'),
+          .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed']),
         supabase
           .from('email_messages')
           .select('id', { count: 'exact', head: true })
@@ -60,13 +62,15 @@ export function DashboardPage() {
           .eq('direction', 'inbound'),
         supabase.from('follow_up_sequences').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'Active').lte('next_action_at', new Date().toISOString()),
         supabase.from('prospects').select('status').eq('user_id', userId),
+        supabase.from('email_messages').select('direction,status,thread_id,prospect_id,recipient_email,sender_email').eq('user_id', userId),
       ])
-      const queryError = prospectsError || contactedError || sentError || repliesError || followUpsError || statusError
+      const queryError = prospectsError || contactedError || sentError || repliesError || followUpsError || statusError || replyRateError
       if (queryError) throw queryError
       return {
         total_prospects: totalProspects ?? 0,
         prospects_contacted: contactedProspects ?? 0,
         emails_sent: sentEmails ?? 0,
+        reply_rate: calculateReplyRate((replyRateMessages || []) as EmailMetricMessage[]),
         replies_received: receivedReplies ?? 0,
         interested_prospects: (statusRows || []).filter((row: { status: string }) => row.status === 'Interested').length,
         follow_ups_due: followUpsDue ?? 0,
@@ -174,7 +178,7 @@ export function DashboardPage() {
     const metricsRows = [
       { code: 'TGT', label: 'REGISTERED TARGETS', value: metrics?.total_prospects ?? 0, note: 'TARGET RECORDS' },
       { code: 'OUT', label: 'OUTBOUND CONTACTS', value: metrics?.prospects_contacted ?? 0, note: 'CONTACTED RECORDS' },
-      { code: 'TX', label: 'TRANSMISSIONS SENT', value: metrics?.emails_sent ?? 0, note: 'DELIVERED EMAILS' },
+      { code: 'TX', label: 'OUTBOUND SUBMISSIONS', value: metrics?.emails_sent ?? 0, note: 'PROVIDER STATUS TRACKED WHEN AVAILABLE' },
       { code: 'RX', label: 'INBOUND SIGNALS', value: metrics?.replies_received ?? 0, note: 'REPLIES RECEIVED' },
     ]
     return (
@@ -282,7 +286,7 @@ export function DashboardPage() {
           icon={<svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.253-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>}
         />
         <MetricCard
-          label="Emails Sent"
+          label="Outbound Submissions"
           value={metrics?.emails_sent ?? 0}
           descriptor="Total sent"
           icon={<svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>}
@@ -304,7 +308,7 @@ export function DashboardPage() {
           </div>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-3 border-t border-amber-100 pt-4 sm:grid-cols-4">
-          {[['Interested', metrics?.interested_prospects ?? 0], ['Meetings booked', metrics?.meetings_booked ?? 0], ['Customers won', metrics?.clients_won ?? 0], ['Reply rate', `${(metrics?.emails_sent ?? 0) > 0 ? Math.round(((metrics?.replies_received ?? 0) / (metrics?.emails_sent ?? 1)) * 100) : 0}%`]].map(([label, value]) => <div key={label}><p className="text-2xl font-bold text-slate-900">{value}</p><p className="text-xs text-slate-500">{label}</p></div>)}
+          {[['Interested', metrics?.interested_prospects ?? 0], ['Meetings booked', metrics?.meetings_booked ?? 0], ['Customers won', metrics?.clients_won ?? 0], ['Reply rate', `${metrics?.reply_rate ?? 0}%`]].map(([label, value]) => <div key={label}><p className="text-2xl font-bold text-slate-900">{value}</p><p className="text-xs text-slate-500">{label}</p></div>)}
         </div>
       </Card>
 

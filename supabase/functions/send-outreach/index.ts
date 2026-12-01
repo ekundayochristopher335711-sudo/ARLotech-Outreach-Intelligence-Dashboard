@@ -282,7 +282,7 @@ serve(async (req) => {
       .select('id', { count: 'exact', head: true })
       .eq('user_id', userId)
       .eq('direction', 'outbound')
-      .eq('status', 'sent')
+      .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed'])
       .gte('sent_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
     if (dailyCountError) throw dailyCountError
     if ((dailySendCount ?? 0) + emails.length > MAX_DAILY_SENDS) {
@@ -368,7 +368,7 @@ serve(async (req) => {
           .eq('user_id', userId)
           .eq('prospect_id', prospect.id)
           .eq('direction', 'outbound')
-          .eq('status', 'sent')
+          .in('status', ['sent', 'delivery_delayed', 'delivered'])
           .order('sent_at', { ascending: true, nullsFirst: false })
           .limit(1)
           .maybeSingle()
