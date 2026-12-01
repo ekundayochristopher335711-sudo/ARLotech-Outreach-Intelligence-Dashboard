@@ -438,6 +438,18 @@ serve(async (request) => {
       return jsonResponse({ error: 'Could not save the received email.' }, 500)
     }
 
+    if (sentMessage.prospect_id) {
+      const { error: prospectStatusError } = await supabase
+        .from('prospects')
+        .update({ status: 'Replied' })
+        .eq('id', sentMessage.prospect_id)
+        .eq('user_id', sentMessage.user_id)
+        .in('status', ['New', 'Researching', 'Ready for Outreach', 'Drafted', 'Contacted', 'Follow-up Due'])
+      if (prospectStatusError) {
+        console.error('Could not advance the prospect pipeline after receiving a reply.', prospectStatusError.message)
+      }
+    }
+
     await notifyUser(supabase, {
       userId: sentMessage.user_id,
       emailMessageId: sentMessage.id,

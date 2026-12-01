@@ -22,7 +22,7 @@ The reply-rate figure is calculated as inbound replies divided by successfully s
 
 ## Conversion operating playbook
 
-1. **Prioritize warm intent.** Review inbound replies before sending more cold outreach. Update each prospect's status as soon as the conversation changes.
+1. **Prioritize warm intent.** Linked inbound replies automatically advance active prospect records to `Replied`. Review the message, then move qualified conversations to `Interested` or `Meeting Booked` before sending more cold outreach.
 2. **Clear due follow-ups.** Work the due queue daily. Personalize each follow-up to the last interaction; do not send an automatic sequence merely because a reminder is due.
 3. **Lead with one verified observation.** In audit-based outreach, use one high-confidence finding and explain its practical business impact. Do not present an estimate as a confirmed defect.
 4. **Offer one low-friction next step.** Ask for a short conversation or permission to share a preview. Avoid stacking multiple competing calls to action.

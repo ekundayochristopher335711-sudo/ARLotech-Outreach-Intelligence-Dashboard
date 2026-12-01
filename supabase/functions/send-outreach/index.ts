@@ -486,15 +486,21 @@ serve(async (req) => {
       if (messageError) trackingErrors.push(`message history: ${messageError.message}`)
 
       if (prospect) {
-        const { error: prospectUpdateError } = await supabase
+        const { error: contactTimestampError } = await supabase
           .from('prospects')
-          .update({
-            last_contacted_at: sentAt,
-            ...(prospect.status === 'New' ? { status: 'Contacted' } : {}),
-          })
+          .update({ last_contacted_at: sentAt })
           .eq('id', prospect.id)
           .eq('user_id', userId)
-        if (prospectUpdateError) trackingErrors.push(`prospect status: ${prospectUpdateError.message}`)
+        if (contactTimestampError) trackingErrors.push(`last contacted timestamp: ${contactTimestampError.message}`)
+        if (prospect.status === 'New') {
+          const { error: prospectStatusError } = await supabase
+            .from('prospects')
+            .update({ status: 'Contacted' })
+            .eq('id', prospect.id)
+            .eq('user_id', userId)
+            .eq('status', 'New')
+          if (prospectStatusError) trackingErrors.push(`prospect status: ${prospectStatusError.message}`)
+        }
       }
 
       const { error: activityError } = await supabase.from('activity_logs').insert({
